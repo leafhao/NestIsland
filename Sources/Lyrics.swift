@@ -140,14 +140,18 @@ final class LyricFeed:ObservableObject {
     private static func request(_ url:URL) async throws -> Any {
         try Task.checkCancellation()
         var r=URLRequest(url:url,timeoutInterval:8)
-        r.setValue("NestIsland/0.2.3 (macOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("NestIsland/0.2.7 (macOS)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await session.data(for:r)
         guard (response as? HTTPURLResponse)?.statusCode==200,data.count<4_000_000 else {throw URLError(.badServerResponse)}
         return try JSONSerialization.jsonObject(with:data)
     }
+    static func netEaseURL(_ id:String) -> URL? {
+        guard let number=Int64(id), number>0 else {return nil}
+        // A matching lyric version can return an empty body. We need the full LRC.
+        return URL(string:"https://music.163.com/api/song/lyric?id=\(number)&lv=-1&kv=-1&tv=-1")
+    }
     static func netEase(_ id:String) async throws -> [LyricLine] {
-        guard let number=Int64(id), number>0,
-              let url=URL(string:"https://music.163.com/api/song/lyric?id=\(number)&lv=1&kv=-1&tv=-1") else {return []}
+        guard let url=netEaseURL(id) else {return []}
         let response=try await request(url) as? [String:Any]
         guard let obj=response?["lrc"] as? [String:Any],let text=obj["lyric"] as? String else {return []}
         return TimedLyrics.parse(text)

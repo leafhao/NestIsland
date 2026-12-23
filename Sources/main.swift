@@ -33,7 +33,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     let panel = NotchPanel(contentRect:.init(x:0,y:0,width:300,height:32),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.3"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.7"
     let route=SettingsRoute()
     let draft=Draft()
     var status:NSStatusItem!
@@ -44,7 +44,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     var wasInside:Bool?
     var suppressed=false
     var pending:DispatchWorkItem?
-    var shrink:DispatchWorkItem?
+    var hint:DispatchWorkItem?
+    var displayLink:CADisplayLink?
+    var transition:PanelTransition?
     var sink:AnyCancellable?
     var songSink:AnyCancellable?
     var testing = CommandLine.arguments.contains("--smoke")
@@ -77,7 +79,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         v.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect,.enabledDuringMouseDrag],owner:panel,userInfo:nil))
         panel.pair = { [weak self] _ in self?.pointerMoved() }
         state.expand = { [weak self] in self?.expand() }
-        state.close = { [weak self] in self?.collapse() }
         state.togglePercentage = { [weak self] in self?.percentage() }
         state.toggle = { [weak self] in self?.runner() }
         state.leave = { [weak self] in self?.pointerMoved(force:true) }
@@ -181,9 +182,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             if mode == .lyrics {item.toolTip="网易云音乐将按当前曲目 ID 从网易云获取同步歌词"}
         }
         modes.addItem(.separator())
-        let audio=modes.addItem(withTitle:"声波使用实时音量",action:#selector(toggleAudio),keyEquivalent:"")
+        let audio=modes.addItem(withTitle:"实时频谱",action:#selector(toggleAudio),keyEquivalent:"")
         audio.target=self; audio.state = player.live ? .on : .off
-        audio.toolTip="需要系统音频权限，仅计算播放器音量；关闭后使用播放动画"
+        audio.toolTip="需要系统音频权限，仅在本机分析当前播放器的频谱。关闭后使用播放动画"
         let lyrics=modes.addItem(withTitle:"允许 LRCLIB 补充歌词",action:#selector(toggleExternal),keyEquivalent:"")
         lyrics.target=self; lyrics.state = player.external ? .on : .off
         lyrics.toolTip="缺少网易云歌词或使用其他播放器时，按曲名和歌手向 LRCLIB 查询"
@@ -264,7 +265,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
     @objc func sleepNow() { asleep=true; reposition() }
     @objc func reposition() {
-        stopMotion(); shrink?.cancel()
+        stopMotion()
         panel.orderOut(nil); editor?.orderOut(nil); preferences?.orderOut(nil); route.reset(draft)
         state.expanded=false; state.targeting=false
         state.reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -279,7 +280,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         }
         state.cutHeight = max(28,s.safeAreaInsets.top)
         updateWings()
-        place(false)
+        panel.setFrame(compactFrame,display:true)
         panel.orderFrontRegardless()
         meter.start(); if !testing { player.start(); player.sync() }; listenForMotion()
     }
@@ -291,30 +292,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
                         music:player.song != nil, shelf:!shelf.items.isEmpty,mode:player.mode)
         guard wings != state.wings else { return }
         state.wings=wings
-        if panel.isVisible && !state.expanded { place(false); pointerMoved(force:true) }
-    }
-    func place(_ large:Bool) {
-        let open=NSRect(x:round(mid-state.openWidth/2),y:top-state.openHeight,width:ceil(state.openWidth),height:state.openHeight)
-        panel.setFrame(large ? open : compactFrame,display:true)
+        if panel.isVisible && !state.expanded {
+            resize(to:compactFrame,duration:0.18)
+            pointerMoved(force:true)
+        }
     }
     func expand() {
         guard screen != nil, panel.isVisible else { return }
-        pending?.cancel(); shrink?.cancel()
+        cancelHover()
         wasInside=true; suppressed=false
-        place(true)
-        withAnimation(state.reduce ? nil : .spring(response:0.32,dampingFraction:0.82)) { state.expanded=true }
+        state.expanded=true
+        resize(to:expandedFrame,duration:state.hoverSpeed.opening,spring:true)
     }
     func collapse() {
-        pending?.cancel(); shrink?.cancel()
+        cancelHover()
+        state.expanded=false
         suppressed=insideIsland()
         wasInside=suppressed
-        withAnimation(state.reduce ? nil : .easeOut(duration:0.18)) { state.expanded=false }
-        let job = DispatchWorkItem { [weak self] in
-            guard let self, !self.state.expanded, self.panel.isVisible else { return }
-            self.place(false)
-        }
-        shrink=job
-        DispatchQueue.main.asyncAfter(deadline:.now()+(state.reduce ? 0 : 0.21),execute:job)
+        resize(to:compactFrame,duration:state.hoverSpeed.closing)
     }
     @objc func openShelf() { state.tray=true; expand() }
     @objc func openWork() { work(nil) }

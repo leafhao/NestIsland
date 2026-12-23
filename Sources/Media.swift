@@ -3,7 +3,7 @@ import Combine
 
 enum MusicMode:String, CaseIterable {
     case standard,wave,lyrics
-    var label:String { switch self {case .standard:return "标准";case .wave:return "声波";case .lyrics:return "歌词"} }
+    var label:String { switch self {case .standard:return "标准";case .wave:return "频谱";case .lyrics:return "歌词"} }
     var symbol:String { switch self {case .standard:return "music.note";case .wave:return "waveform";case .lyrics:return "quote.bubble"} }
 }
 struct Song {

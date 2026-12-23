@@ -24,6 +24,7 @@ final class SettingsRoute:ObservableObject {
     @Published var page:SettingsPage = .island
     private(set) var loadedAPI=false
     func select(_ page:SettingsPage,draft:Draft,organizer:Organizer) {
+        if page != .api && draft.unlocking { draft.cancel() }
         if page == .api && !loadedAPI {
             loadedAPI=true
             draft.load(organizer)
@@ -130,7 +131,7 @@ private struct DisplayOptions:View {
         return meter.style == .bars ? "亮起的条数随 CPU 占用率变化。" : "在刘海右侧显示，动画速度随 CPU 占用率变化。"
     }
     var body:some View {
-        VStack(alignment:.leading,spacing:20) {
+        VStack(alignment:.leading,spacing:15) {
             Text(SettingsPage.island.rawValue).font(.title2.bold())
             SettingsGroup("收起时显示") {
                 SettingSwitch("CPU 占比","在刘海左侧显示。展开后，概览始终显示占比和趋势。",meter.percentage,change:app.percentage)
@@ -162,6 +163,18 @@ private struct DisplayOptions:View {
                     Spacer()
                     Link("RunCat Runner Gallery ↗",destination:URL(string:"https://github.com/runcat-dev/RunnerGallery")!)
                 }.font(.caption)
+            }
+            HStack(spacing:12) {
+                Text("悬停展开").font(.headline)
+                Picker("悬停展开",selection:Binding(get:{state.hoverSpeed},set:{ speed in
+                    state.hoverSpeed=speed
+                    if !app.testing { UserDefaults.standard.set(speed.rawValue,forKey:"hoverSpeed") }
+                })) {
+                    ForEach(HoverSpeed.allCases,id:\.self) { speed in
+                        Text(speed.title).tag(speed)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).accessibilityLabel("悬停展开")
+                    .help("调节鼠标停留时间与展开速度。点击可直接展开。")
             }
             SettingsGroup("屏幕与隐私") {
                 Label("仅在 MacBook 内屏显示，镜像投屏时自动隐藏。",systemImage:"laptopcomputer")
@@ -199,8 +212,8 @@ private struct MusicOptions:View {
                 }.labelsHidden().pickerStyle(.segmented).accessibilityLabel("显示模式")
                 Text(modeHint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-            SettingsGroup("声波与歌词") {
-                SettingSwitch("声波使用实时音量","仅在声波模式下测量播放器音量，需要系统音频权限。音频不保存、不上传。",player.live,change:app.toggleAudio)
+            SettingsGroup("频谱与歌词") {
+                SettingSwitch("实时频谱","需系统音频权限。仅本机分析播放器频谱，不保存或上传音频。",player.live,change:app.toggleAudio)
                 Divider()
                 SettingSwitch("允许 LRCLIB 补充歌词","未匹配到网易云歌词或使用其他播放器时，将歌名和歌手发送给 LRCLIB 查询。",player.external,change:app.toggleExternal)
             }
@@ -211,7 +224,7 @@ private struct MusicOptions:View {
     private var modeHint:String {
         switch player.mode {
         case .standard: return "收起时显示封面，展开后查看曲目信息和播放进度。"
-        case .wave: return "在刘海右侧显示声波。默认使用播放动画，暂停时停止。"
+        case .wave: return "音柱从左到右对应低音到高音。关闭实时频谱时显示播放动画。"
         case .lyrics: return "按歌曲编号向网易云查询歌词。长句在刘海右侧分段显示，展开查看整句。"
         }
     }

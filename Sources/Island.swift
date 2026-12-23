@@ -22,6 +22,7 @@ struct Wings: Equatable {
 
 final class IslandState: ObservableObject {
     @Published var expanded = false
+    @Published var hoverSpeed = HoverSpeed(rawValue:UserDefaults.standard.string(forKey:"hoverSpeed") ?? "") ?? .natural
     @Published var tray = false
     @Published var targeting = false
     @Published var cutWidth:CGFloat = 185
@@ -36,7 +37,6 @@ final class IslandState: ObservableObject {
     var expand: () -> Void = {}
     var leave: () -> Void = {}
     var work: (Material?) -> Void = {_ in}
-    var close: () -> Void = {}
     var toggle: () -> Void = {}
     var togglePercentage: () -> Void = {}
     var settings: () -> Void = {}
@@ -67,21 +67,39 @@ struct Island:View {
     @ObservedObject var shelf:Shelf
     @ObservedObject var player:Player
     var body:some View {
-        VStack(spacing:0) {
-            if state.expanded { navigation }
-            else { compactBar }
-            if state.expanded {
-                VStack(spacing:0) {
-                    if state.targeting {
-                        VStack(spacing:8) { Image(systemName:"tray.and.arrow.down.fill").font(.title); Text("松开即可暂存") }
-                            .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
-                    } else if state.tray { tray } else { dashboard }
-                }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
-                .frame(width:state.openWidth,height:state.sectionHeight)
-                .transition(.opacity)
+        GeometryReader { geometry in
+            let progress = min(1,max(0,(geometry.size.height-state.cutHeight)/state.sectionHeight))
+            let shift = (state.wings.right-state.wings.left)/2
+            let spread = min(1,max(0,(geometry.size.width-state.idleWidth)/max(1,state.openWidth-state.idleWidth)))
+            let reveal = min(1,max(0,(progress-0.28)/0.69))
+            ZStack(alignment:.top) {
+                if progress < 0.30 {
+                    compactBar
+                        .offset(x:progress<0.015 ? 0 : shift*spread)
+                        .opacity(min(1,max(0,(0.30-progress)/0.28)))
+                        .allowsHitTesting(!state.expanded)
+                }
+                // Lay out the dashboard before its first visible frame, not mid-spring.
+                if state.expanded || reveal > 0 {
+                    expandedContent
+                        .scaleEffect(0.90+0.10*reveal,anchor:.top)
+                        .offset(x:-shift*(1-spread),y:-8*(1-reveal))
+                        .opacity(reveal)
+                        .allowsHitTesting(state.expanded && progress>0.8)
+                        .accessibilityHidden(!state.expanded || progress<0.8)
+                }
             }
-        }.frame(width:state.expanded ? state.openWidth : state.idleWidth,height:state.expanded ? state.openHeight : state.cutHeight,alignment:.top)
-        .background(state.expanded || !state.wings.empty ? Color.black : Color.clear).clipShape(Contour())
+            .frame(width:geometry.size.width,height:geometry.size.height,alignment:.top)
+            .background(progress>0 || !state.wings.empty ? Color.black : Color.clear)
+            .overlay(alignment:.bottom) {
+                if reveal>0 && progress<1 {
+                    LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
+                        .frame(height:min(54,(1-progress)*state.sectionHeight))
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(Contour())
+        }
         .contentShape(Rectangle())
         .onDrop(of:Shelf.types,isTargeted:$state.targeting) { providers in
             state.tray = true; state.expand()
@@ -94,13 +112,25 @@ struct Island:View {
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
         .ignoresSafeArea()
     }
+    // Keep the full layout at its final size while the window reveals it.
+    var expandedContent:some View {
+        VStack(spacing:0) {
+            navigation
+            VStack(spacing:0) {
+                if state.targeting {
+                    VStack(spacing:8) { Image(systemName:"tray.and.arrow.down.fill").font(.title); Text("松开即可暂存") }
+                        .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else if state.tray { tray } else { dashboard }
+            }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
+            .frame(width:state.openWidth,height:state.sectionHeight)
+        }.frame(width:state.openWidth,height:state.openHeight)
+    }
     var navigation:some View {
         HStack(spacing:0) {
             HStack(spacing:3) {
-                Button {state.close()} label:{ Image(systemName:"chevron.up").font(.system(size:10,weight:.bold)).frame(width:20,height:24) }.help("收起")
                 tab("概览",false)
                 tab(shelf.items.isEmpty ? "暂存" : "暂存 \(shelf.items.count)",true)
-            }.frame(width:state.openWing-17).padding(.leading,17)
+            }.frame(width:state.openWing-30,alignment:.leading).padding(.leading,30)
             Color.clear.frame(width:state.cutWidth)
             HStack(spacing:11) {
                 Button { state.work(nil) } label: { Label("备齐材料",systemImage:"checklist") }.help("按要求备齐材料")

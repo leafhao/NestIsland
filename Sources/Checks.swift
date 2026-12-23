@@ -1,4 +1,21 @@
 import SwiftUI
+private extension AudioMeter {
+    // Render the smoke-test fixture through the same FFT without a process tap.
+    func previewSpectrum() {
+        let analyzer = SpectrumAnalyzer(sampleRate:48000)!
+        var pcm = [Float](repeating:0, count:SpectrumAnalyzer.size)
+        for (k,frequency) in [82,130,215,392,500,640,900,1200,1960,2550,3100,4320,5400,8700,10900,14200].enumerated() {
+            let amplitude = 0.18 / (1 + Double(k) * 0.5 + Double(k%3) * 4)
+            let step = Double(frequency)*2*Double.pi/48000
+            for i in pcm.indices { pcm[i] += Float(amplitude*sin(step*Double(i))) }
+        }
+        for _ in 0..<3 {
+            pcm.withUnsafeBufferPointer { analyzer.append($0) }
+            preview(analyzer.read())
+        }
+    }
+}
+
 extension App {
     func smoke() {
         Task { @MainActor in
@@ -6,11 +23,30 @@ extension App {
             print("idle", panel.frame, panel.isVisible)
             precondition(panel.isVisible && panel.frame.maxY == screen?.frame.maxY)
             snap(panel,"idle")
+            let reduce=state.reduce
+            state.reduce=true
+            expand()
+            precondition(panel.frame==expandedFrame && displayLink==nil)
+            collapse()
+            precondition(panel.frame==compactFrame && displayLink==nil)
+            state.reduce=false
+            state.hoverSpeed = .natural
+            expand()
+            try? await Task.sleep(for:.milliseconds(105))
+            let partial=panel.frame
+            print("opening",partial)
+            precondition(partial.height>compactFrame.height && partial.height<expandedFrame.height && partial.maxY==top)
+            snap(panel,"opening")
+            collapse()
+            precondition(panel.frame==partial)
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==compactFrame && displayLink==nil)
+            state.reduce=reduce
             for flags in 0..<4 {
                 meter.percentage = flags & 1 != 0
                 meter.runner = flags & 2 != 0
                 updateWings()
-                try? await Task.sleep(for:.milliseconds(160))
+                try? await Task.sleep(for:.milliseconds(270))
                 precondition(panel.frame == compactFrame)
                 snap(panel,"wings-"+String(flags))
             }
@@ -32,11 +68,15 @@ extension App {
                 return value + 0.11*cos(x*1.7)
             }
             for viewMode in MusicMode.allCases {
+                if viewMode == .wave {
+                    player.live = true
+                    player.audio.previewSpectrum()
+                } else { player.audio.stop() }
                 mode(viewMode)
                 try? await Task.sleep(for:.milliseconds(300))
                 snap(panel,"expanded-"+viewMode.rawValue)
                 collapse()
-                try? await Task.sleep(for:.milliseconds(360))
+                try? await Task.sleep(for:.milliseconds(450))
                 precondition(panel.frame == compactFrame)
                 precondition(panel.frame.height==state.cutHeight)
                 snap(panel,"compact-"+viewMode.rawValue)
@@ -47,7 +87,7 @@ extension App {
                     for offset in [1,5] {
                         player.song=Song(source:fixture.source,title:fixture.title,artist:fixture.artist,playing:false,cover:nil,duration:226,elapsed:Double(offset))
                         player.lyrics.preview([LyricLine(start:0,text:words),LyricLine(start:6,text:"晚风经过")])
-                        try? await Task.sleep(for:.milliseconds(180))
+                        try? await Task.sleep(for:.milliseconds(270))
                         precondition(panel.frame == compactFrame && panel.frame.height==state.cutHeight)
                         print("lyrics",panel.frame,"page",offset)
                         snap(panel,"lyrics-page-"+String(offset))
@@ -58,7 +98,7 @@ extension App {
                     updateWings()
                 }
                 expand()
-                try? await Task.sleep(for:.milliseconds(380))
+                try? await Task.sleep(for:.milliseconds(560))
             }
             meter.percentage=false
             updateWings()
@@ -133,6 +173,78 @@ func waitFor(_ test:()->Bool) {
     while !test() && Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.01)) }
     precondition(test(),"timed out")
 }
+// Exercise the real settings flow against isolated preferences and a fake
+// keychain. A cancelled or denied read must never turn into a public request.
+private func checkSavedCredentials(_ port:UInt16) {
+    let suite="nest-credential-test-"+UUID().uuidString
+    let defaults=UserDefaults(suiteName:suite)!
+    defer { defaults.removePersistentDomain(forName:suite) }
+    let base="http://127.0.0.1:\(port)"
+    let chat=base+"/v1/chat/completions"
+    let catalog=base+"/prefix/v1/chat/completions"
+    defaults.set(["url":chat,"model":"initial","remember":true],forKey:"apiProfile")
+    var reads=[String](), writes=[String](), removals=[String]()
+    var reply:((String?)->Void)?
+    let fake=APIProfile.Keychain(read:{ url,completion in reads.append(url); reply=completion },
+                                 write:{ _,url in writes.append(url) },remove:{ removals.append($0) })
+    let draft=Draft(defaults:defaults,keychain:fake)
+    let owner=Organizer(Shelf())
+    let route=SettingsRoute()
+    APIProfile.restore(owner,defaults:defaults)
+    route.select(.api,draft:draft,organizer:owner)
+    route.select(.music,draft:draft,organizer:owner)
+    route.select(.api,draft:draft,organizer:owner)
+    precondition(draft.usesSavedKey && !draft.unlocking && draft.key.isEmpty)
+    draft.address=base+"/v1"
+    draft.model="probe"
+    draft.save(owner)
+    precondition(draft.success && owner.model=="probe" && APIProfile.savedKey(at:chat,defaults:defaults))
+    precondition(reads.isEmpty && writes.isEmpty && removals.isEmpty)
+    draft.test()
+    precondition(draft.unlocking && reads==[chat])
+    route.select(.island,draft:draft,organizer:owner)
+    reply?("obsolete")
+    precondition(!draft.unlocking && !draft.testing && owner.key.isEmpty)
+    route.select(.api,draft:draft,organizer:owner)
+    draft.test()
+    reply?(nil)
+    precondition(!draft.testing && !draft.success && !draft.message.isEmpty)
+    draft.test()
+    reply?("local-test")
+    waitFor { !draft.testing }
+    precondition(draft.success && draft.key.isEmpty && owner.key=="local-test")
+    route.reset(draft)
+    route.select(.api,draft:draft,organizer:owner)
+    draft.save(owner)
+    precondition(draft.key.isEmpty && owner.key=="local-test" && writes.isEmpty && removals.isEmpty)
+    draft.test()
+    waitFor { !draft.testing }
+    precondition(draft.success && reads==[chat,chat,chat])
+    draft.address=catalog
+    precondition(!draft.usesSavedKey && draft.key.isEmpty)
+    defaults.set(["url":catalog,"model":"alpha-2","remember":true],forKey:"apiProfile")
+    APIProfile.restore(owner,defaults:defaults)
+    draft.load(owner)
+    draft.fetchModels()
+    precondition(draft.unlocking && reads.last==catalog)
+    draft.address=chat
+    reply?("obsolete")
+    precondition(!draft.fetching && owner.key.isEmpty && !draft.usesSavedKey)
+    draft.load(owner)
+    draft.fetchModels()
+    reply?("catalog")
+    waitFor { !draft.fetching }
+    precondition(draft.models.count==3 && draft.key.isEmpty)
+    draft.key="new-key"
+    draft.save(owner)
+    precondition(writes==[catalog] && removals.isEmpty && owner.key=="new-key")
+    draft.load(owner)
+    draft.remember=false
+    draft.save(owner)
+    precondition(removals==[catalog] && owner.key.isEmpty && !draft.hasSavedKey)
+    precondition(!String(describing:defaults.dictionary(forKey:"apiProfile")).contains("new-key"))
+}
+
 func testLoopback(_ port:UInt16) {
     let s=Shelf()
     s.add(Material(text:"PRIVATE TEXT NOT TO LEAVE APP"))
@@ -185,11 +297,39 @@ func testLoopback(_ port:UInt16) {
     precondition(d.models==["solo"] && d.modelID=="solo" && d.valid)
     d.address="https://example.org"
     precondition(d.models.isEmpty && d.modelID.isEmpty)
+    checkSavedCredentials(port)
 }
 func runTests() {
     do { try checks() } catch { fatalError(error.localizedDescription) }
 }
+private func checkSpectrum() {
+    precondition(SpectrumAnalyzer(sampleRate:0) == nil)
+    for rate in [44100.0, 48000.0, 96000.0] {
+        for (hz,expected) in [(82.0,0), (440.0,2), (1000.0,3), (8500.0,5)] {
+            let analyzer = SpectrumAnalyzer(sampleRate:rate)!
+            // More than one window, delivered in partial callbacks to cross the wrap point.
+            let input = (0..<5000).map { i in Float(0.009 * sin(2 * .pi * hz * Double(i)/rate)) }
+            input.withUnsafeBufferPointer { buf in
+                for start in stride(from:0,to:buf.count,by:256) {
+                    analyzer.append(UnsafeBufferPointer(rebasing:buf[start..<min(buf.count,start+256)]))
+                }
+            }
+            let full = analyzer.read()
+            precondition(full.count == 40 && full.allSatisfy { (0...1).contains($0) })
+            let compact = SpectrumAnalyzer.bars(full,count:6)
+            precondition(compact.count == 6 && compact[expected] > 0.4 && compact[expected] == full.max())
+            let decay = analyzer.read()
+            precondition(decay.max()! > 0 && decay.max()! < full.max()!)
+            for _ in 0..<30 { _ = analyzer.read() }
+            precondition(analyzer.read().allSatisfy { $0 == 0 })
+        }
+    }
+}
 func checks() throws {
+    checkSpectrum()
+    let request = URLComponents(url:LyricFeed.netEaseURL("42")!,resolvingAgainstBaseURL:false)!
+    precondition(request.queryItems?.contains(URLQueryItem(name:"lv",value:"-1")) == true)
+    precondition(LyricFeed.netEaseURL("42&lv=1") == nil)
     let lyric=TimedLyrics.parse("[ar:Test]\n[offset:100]\n[00:05.35][00:12.2]second\n[00:00.100]first\n[bad timestamp]")
     precondition(lyric.count == 3 && lyric[0].text=="first")
     precondition(abs(lyric[1].start-5.25)<0.0001 && abs(lyric[2].start-12.1)<0.0001)
@@ -250,6 +390,26 @@ func checks() throws {
     precondition(HoverArea.contains(.init(x:756,y:982),frame:f,expanded:false))
     precondition(!HoverArea.contains(.init(x:756,y:983),frame:f,expanded:false))
     precondition(!HoverArea.contains(.init(x:1500,y:982),frame:f,expanded:false))
+    let opened=NSRect(x:526,y:698,width:460,height:284)
+    precondition(HoverArea.contains(.init(x:519,y:693),frame:opened,expanded:true))
+    precondition(!HoverArea.contains(.init(x:519,y:680),frame:opened,expanded:true))
+    for speed in HoverSpeed.allCases {
+        let open=PanelTransition(from:f,to:opened,duration:speed.opening,spring:true,lastTick:0)
+        let close=PanelTransition(from:opened,to:f,duration:speed.closing,spring:false,lastTick:0)
+        precondition(open.frame(at:0)==f && open.frame(at:speed.opening)==opened)
+        precondition(close.frame(at:0)==opened && close.frame(at:speed.closing)==f)
+        var stalled=open
+        precondition(stalled.advance(to:0.25)==open.frame(at:0.025))
+        var last=opened.height
+        for i in 0...100 {
+            let t=Double(i)/100
+            let growing=open.frame(at:speed.opening*t)
+            let shrinking=close.frame(at:speed.closing*t)
+            precondition(growing.maxY==982 && growing.height<=opened.height+4 && growing.height>=f.height)
+            precondition(shrinking.maxY==982 && shrinking.height<=last && shrinking.height>=f.height)
+            last=shrinking.height
+        }
+    }
     precondition(APIProfile.normalize("https://example.org/v1")?.absoluteString == "https://example.org/v1/chat/completions")
     precondition(APIProfile.normalize("https://example.org/v1/chat/completions")?.absoluteString == "https://example.org/v1/chat/completions")
     precondition(APIProfile.normalize("https://example.org")?.absoluteString == "https://example.org/v1/chat/completions")

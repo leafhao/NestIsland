@@ -55,20 +55,38 @@ enum APIProfile {
             DispatchQueue.main.async {completion(value)}
         }
     }
-    static func save(_ o:Organizer, url:String, model:String, key:String, remember:Bool, defaults:UserDefaults = .standard) throws {
+    struct Keychain {
+        var read: (String, @escaping (String?) -> Void) -> Void = APIProfile.readKey
+        var write: (String, String) throws -> Void = APIProfile.store
+        var remove: (String) throws -> Void = APIProfile.erase
+    }
+    static func save(_ o:Organizer, url:String, model:String, key:String, remember:Bool,
+                     defaults:UserDefaults = .standard, keychain:Keychain = Keychain()) throws {
         let old=defaults.dictionary(forKey:"apiProfile")
-        let persist=remember && !key.isEmpty && !url.isEmpty
-        if persist { try store(key,at:url) }
+        // An untouched replacement field means "keep" only on the same endpoint.
+        let reuse=remember && key.isEmpty && savedKey(at:url,defaults:defaults)
+        let persist=reuse || (remember && !key.isEmpty && !url.isEmpty)
+        if persist && !reuse { try keychain.write(key,url) }
         if let prior=old?["url"] as? String, old?["remember"] as? Bool == true, !persist || prior != url {
-            try erase(prior)
+            try keychain.remove(prior)
         }
         if url.isEmpty { defaults.removeObject(forKey:"apiProfile") }
         else { defaults.set(["url":url,"model":model,"remember":persist],forKey:"apiProfile") }
-        o.address=url; o.model=model; o.key=key
+        o.address=url; o.model=model
+        if !reuse { o.key=key }
     }
 }
 
 final class Draft:ObservableObject {
+    private let defaults:UserDefaults
+    private let keychain:APIProfile.Keychain
+    private weak var owner:Organizer?
+
+    init(defaults:UserDefaults = .standard, keychain:APIProfile.Keychain = .init()) {
+        self.defaults=defaults
+        self.keychain=keychain
+    }
+
     @Published var address="" {
         didSet {
             if oldValue != address {
@@ -96,7 +114,9 @@ final class Draft:ObservableObject {
         cancel()
         models=[]; search=""; manual=false; message=""; success=false
     }
-    @Published var remember=false
+    @Published var remember=false {
+        didSet { if remember != oldValue && hasSavedKey && key.isEmpty {resetCatalog()} }
+    }
     @Published var unlocking=false
     @Published var message=""
     @Published var success=false
@@ -107,30 +127,57 @@ final class Draft:ObservableObject {
     var url:URL? { APIProfile.normalize(address) }
     var modelID:String { model.trimmingCharacters(in:.whitespacesAndNewlines) }
     var valid:Bool { url != nil && canChoose && !modelID.isEmpty && !key.contains(where:{$0.isNewline}) }
+    var hasSavedKey:Bool {
+        guard let url else {return false}
+        return APIProfile.savedKey(at:url.absoluteString,defaults:defaults)
+    }
+    var usesSavedKey:Bool { remember && key.isEmpty && hasSavedKey }
+    var keyHint:String {
+        if usesSavedKey { return "已保存。留空保留原密钥，输入新密钥可替换。" }
+        if hasSavedKey && !remember { return "保存后将移除钥匙串中的密钥。新输入的密钥仅本次有效。" }
+        return "未勾选时密钥仅本次有效。获取列表只请求模型名称，不发送材料。"
+    }
     func load(_ o:Organizer) {
-        resetCatalog(); address=o.address; model=o.model; key=o.key; message=""
-        remember=APIProfile.savedKey(at:address)
-        if remember && key.isEmpty {
-            let id=token, saved=address
-            unlocking=true
-            APIProfile.readKey(at:saved) { [weak self, weak o] value in
-                guard let self, self.token==id else {return}
-                self.unlocking=false
-                guard let o, o.address==saved, self.address==saved, APIProfile.savedKey(at:saved) else {return}
-                guard let value, !value.isEmpty else {
-                    self.success=false; self.message="未能读取钥匙串，请重新输入密钥。"
-                    return
-                }
-                o.key=value; self.key=value
+        resetCatalog()
+        owner=o
+        address=o.address
+        remember=hasSavedKey
+        key=remember ? "" : o.key
+        model=o.model
+    }
+
+    // Resolve credentials only for an explicit request. Never copy a stored
+    // secret into the editable field, even when already available in memory.
+    private func withRequestKey(_ url:URL, perform:@escaping (Draft,String)->Void) {
+        guard !testing, !fetching, !unlocking else {return}
+        cancel(); success=false; message=""
+        guard usesSavedKey else {perform(self,key);return}
+        let saved=url.absoluteString
+        guard let owner, owner.address==saved else {message="接口已改变，请重新打开设置。";return}
+        if !owner.key.isEmpty {perform(self,owner.key);return}
+        let id=token
+        unlocking=true
+        keychain.read(saved) { [weak self, weak owner] value in
+            guard let self, self.token==id else {return}
+            self.unlocking=false
+            guard let owner, owner.address==saved, self.url?.absoluteString==saved, self.usesSavedKey,
+                  let value, !value.isEmpty else {
+                self.message="未读取到已保存的密钥，请重试或输入新密钥。"
+                return
             }
+            owner.key=value
+            perform(self,value)
         }
     }
     func cancel() {
         token=UUID(); task?.cancel(); task=nil; testing=false; fetching=false; unlocking=false
     }
     func fetchModels() {
-        guard let url, !testing, !fetching else {return}
-        cancel(); success=false; message=""; search=""
+        guard let url else {return}
+        withRequestKey(url) { draft,key in draft.startFetch(url,key:key) }
+    }
+    private func startFetch(_ url:URL,key:String) {
+        search=""
         do {
             let request=try ModelCatalog.request(for:url,key:key)
             let id=token
@@ -163,18 +210,17 @@ final class Draft:ObservableObject {
     }
     func save(_ o:Organizer, clear:Bool=false) {
         guard clear || valid, !testing, !fetching, !unlocking else {return}
-        if !clear && key.isEmpty && remember && APIProfile.savedKey(at:address) {
-            success=false; message="请重新输入密钥，或取消勾选以移除保存的密钥。"; return
-        }
         do {
-            try APIProfile.save(o,url:clear ? "" : url!.absoluteString,model:clear ? "" : modelID,key:clear ? "" : key,remember:remember)
+            try APIProfile.save(o,url:clear ? "" : url!.absoluteString,model:clear ? "" : modelID,key:clear ? "" : key,remember:remember,defaults:defaults,keychain:keychain)
             if clear { load(o) }
             success=true; message=clear ? "配置已清除" : "设置已保存"
         } catch { success=false; message=error.localizedDescription }
     }
     func test() {
-        guard let url, valid, !testing, !fetching else { return }
-        cancel(); success=false; message=""
+        guard let url, valid else {return}
+        withRequestKey(url) { draft,key in draft.startTest(url,key:key) }
+    }
+    private func startTest(_ url:URL,key:String) {
         do {
             var r=try Planner.request(url,model:modelID,key:key,payload:"")
             r.timeoutInterval=18
@@ -226,7 +272,7 @@ struct APISettings:View {
                     Toggle("将密钥保存在本机钥匙串",isOn:$d.remember).font(.callout)
                 }.padding(.top,4)
                 HStack {
-                    SecureField("无需鉴权时留空",text:$d.key)
+                    SecureField(d.usesSavedKey ? "已保存到钥匙串" : "无需鉴权时留空",text:$d.key)
                     if d.fetching {
                         ProgressView().controlSize(.small)
                         Button("取消获取") { d.cancel() }
@@ -236,7 +282,7 @@ struct APISettings:View {
                             .help(d.url.flatMap { ModelCatalog.endpoint(for:$0)?.absoluteString } ?? "请先填写接口地址")
                     }
                 }
-                Text("未勾选时密钥仅本次有效。获取列表只请求模型名称，不发送材料。")
+                Text(d.keyHint)
                     .font(.caption).foregroundStyle(.secondary)
             }.textFieldStyle(.roundedBorder).disabled(d.testing)
             Divider()
@@ -272,7 +318,7 @@ struct APISettings:View {
                 VStack(spacing:10) {
                     ProgressView().controlSize(.small)
                     Text("等待钥匙串授权…")
-                    Button("取消") { d.cancel(); close() }
+                    Button("取消") { d.cancel() }
                 }.padding(20).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
             }
         }
