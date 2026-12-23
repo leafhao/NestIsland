@@ -1,0 +1,236 @@
+import SwiftUI
+
+struct Wings: Equatable {
+    let left: CGFloat
+    let right: CGFloat
+    let caption:Bool
+    init(percentage: Bool, indicator: Bool, music: Bool, shelf: Bool,mode:MusicMode = .standard) {
+        caption=music && mode == .lyrics
+        left = percentage && music ? 82 : (percentage || music ? 55 : 0)
+        if caption {
+            right=LyricLine.compactWidth + 22 + (indicator ? 34 : 0)
+            return
+        }
+        let wave=music && mode == .wave
+        right = indicator && wave ? 86 : (indicator || shelf || wave ? 55 : 0)
+    }
+    var empty: Bool { left == 0 && right == 0 }
+    func idleFrame(mid:CGFloat, top:CGFloat, width:CGFloat, height:CGFloat) -> NSRect {
+        NSRect(x:round(mid-width/2-left), y:top-height, width:ceil(width)+left+right, height:height)
+    }
+}
+
+final class IslandState: ObservableObject {
+    @Published var expanded = false
+    @Published var tray = false
+    @Published var targeting = false
+    @Published var cutWidth:CGFloat = 185
+    @Published var cutHeight:CGFloat = 32
+    @Published var reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    var openWidth:CGFloat { max(460,cutWidth+274) }
+    @Published var wings = Wings(percentage:true,indicator:true,music:false,shelf:false)
+    var idleWidth:CGFloat { cutWidth+wings.left+wings.right }
+    var openWing:CGFloat { (openWidth-cutWidth)/2 }
+    var openHeight:CGFloat { cutHeight+252 }
+    var sectionHeight:CGFloat { openHeight-cutHeight }
+    var expand: () -> Void = {}
+    var leave: () -> Void = {}
+    var work: (Material?) -> Void = {_ in}
+    var close: () -> Void = {}
+    var toggle: () -> Void = {}
+    var togglePercentage: () -> Void = {}
+    var settings: () -> Void = {}
+    var selectMode:(MusicMode)->Void = {_ in}
+}
+
+struct Contour: Shape {
+    func path(in r:CGRect) -> Path {
+        let x=r.width, y=r.height, lip:CGFloat=9
+        let b=min(25,y*0.43)
+        var p=Path()
+        p.move(to:.zero)
+        p.addQuadCurve(to:.init(x:lip,y:lip),control:.init(x:lip,y:0))
+        p.addLine(to:.init(x:lip,y:y-b))
+        p.addQuadCurve(to:.init(x:lip+b,y:y),control:.init(x:lip,y:y))
+        p.addLine(to:.init(x:x-lip-b,y:y))
+        p.addQuadCurve(to:.init(x:x-lip,y:y-b),control:.init(x:x-lip,y:y))
+        p.addLine(to:.init(x:x-lip,y:lip))
+        p.addQuadCurve(to:.init(x:x,y:0),control:.init(x:x-lip,y:0))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct Island:View {
+    @ObservedObject var state:IslandState
+    @ObservedObject var meter:Monitor
+    @ObservedObject var shelf:Shelf
+    @ObservedObject var player:Player
+    var body:some View {
+        VStack(spacing:0) {
+            if state.expanded { navigation }
+            else { compactBar }
+            if state.expanded {
+                VStack(spacing:0) {
+                    if state.targeting {
+                        VStack(spacing:8) { Image(systemName:"tray.and.arrow.down.fill").font(.title); Text("松开即可暂存") }
+                            .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    } else if state.tray { tray } else { dashboard }
+                }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
+                .frame(width:state.openWidth,height:state.sectionHeight)
+                .transition(.opacity)
+            }
+        }.frame(width:state.expanded ? state.openWidth : state.idleWidth,height:state.expanded ? state.openHeight : state.cutHeight,alignment:.top)
+        .background(state.expanded || !state.wings.empty ? Color.black : Color.clear).clipShape(Contour())
+        .contentShape(Rectangle())
+        .onDrop(of:Shelf.types,isTargeted:$state.targeting) { providers in
+            state.tray = true; state.expand()
+            return shelf.receive(providers)
+        }
+        .onChange(of:state.targeting) { _,on in
+            if on { state.tray = true; state.expand() } else { state.leave() }
+        }
+        .buttonStyle(.plain).foregroundStyle(.white).preferredColorScheme(.dark)
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+        .ignoresSafeArea()
+    }
+    var navigation:some View {
+        HStack(spacing:0) {
+            HStack(spacing:3) {
+                Button {state.close()} label:{ Image(systemName:"chevron.up").font(.system(size:10,weight:.bold)).frame(width:20,height:24) }.help("收起")
+                tab("概览",false)
+                tab(shelf.items.isEmpty ? "暂存" : "暂存 \(shelf.items.count)",true)
+            }.frame(width:state.openWing-17).padding(.leading,17)
+            Color.clear.frame(width:state.cutWidth)
+            HStack(spacing:11) {
+                Button { state.work(nil) } label: { Label("备齐材料",systemImage:"checklist") }.help("按要求备齐材料")
+                Button { state.settings() } label: {
+                    Image(systemName:"gearshape").font(.system(size:14)).frame(width:24,height:24)
+                }.help("设置").accessibilityLabel("设置")
+            }.frame(width:state.openWing-17).padding(.trailing,17)
+        }.font(.system(size:12,weight:.medium)).foregroundStyle(.white.opacity(0.83)).frame(height:state.cutHeight)
+    }
+    var compactBar:some View {
+        HStack(spacing:0) {
+            HStack(spacing:6) {
+                if player.song != nil {
+                    cover(22).overlay(alignment:.bottomTrailing) {
+                        if state.wings.caption && !shelf.items.isEmpty { shelfBadge }
+                    }
+                }
+                if meter.percentage {Text(meter.cpu).font(.system(size:11,weight:.semibold,design:.rounded)).monospacedDigit().foregroundStyle(mint)}
+            }.frame(width:state.wings.left).offset(x:4)
+            Color.clear.frame(width:state.cutWidth)
+            HStack(spacing:4) {
+                if let song=player.song, state.wings.caption {
+                    caption(song,compact:true).frame(width:LyricLine.compactWidth,height:21).clipped()
+                } else if let song=player.song,player.mode == .wave {
+                    waveform(song,count:6).frame(width:27,height:17)
+                }
+                if meter.runner && !state.reduce {
+                    LoadIndicator(style:meter.style,rate:meter.speed,usage:meter.history.last ?? 0).frame(width:33,height:18)
+                } else if !state.wings.caption && !shelf.items.isEmpty && !(player.song != nil && player.mode == .wave) {
+                    Label("\(shelf.items.count)",systemImage:"tray.fill").font(.caption)
+                }
+            }.overlay(alignment:.bottomTrailing) {
+                if !state.wings.caption && !shelf.items.isEmpty && ((meter.runner && !state.reduce) || (player.song != nil && player.mode == .wave)) {
+                    shelfBadge
+                }
+            }.frame(width:state.wings.right).offset(x:state.wings.caption ? -5 : 0)
+        }.frame(height:state.cutHeight).contentShape(Rectangle()).onTapGesture { state.expand() }
+    }
+    var shelfBadge:some View {
+        Text(String(shelf.items.count)).font(.system(size:8,weight:.bold)).foregroundStyle(.black)
+            .padding(.horizontal,3).frame(height:12).background(mint,in:Capsule()).offset(x:6,y:2)
+    }
+    func tab(_ name:String,_ tray:Bool) -> some View {
+        Button { state.tray=tray } label: {
+            Text(name).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(state.tray==tray ? Color.white : Color.white.opacity(0.64))
+                .padding(.horizontal,7).frame(height:23)
+                .background(state.tray==tray ? Color.white.opacity(0.14) : .clear,in:Capsule())
+        }
+    }
+    @ViewBuilder func cover(_ size:CGFloat) -> some View {
+        if let image = player.song?.cover { Image(nsImage:image).resizable().scaledToFill().frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.21)) }
+        else { Image(systemName:"music.note").foregroundStyle(lilac).frame(width:size,height:size).background(lilac.opacity(0.16),in:RoundedRectangle(cornerRadius:size*0.21)) }
+    }
+    func switchKnob(_ on:Bool) -> some View {
+        Capsule().fill(on ? mint : Color.white.opacity(0.22))
+            .overlay(alignment:on ? .trailing : .leading) {
+                Circle().fill(on ? .black : .white).padding(2)
+            }
+            .frame(width:26,height:15)
+            .animation(state.reduce ? nil : .easeOut(duration:0.16),value:on)
+    }
+    var dashboard:some View {
+        VStack(spacing:8) {
+            nowPlaying
+            modes
+            HStack(spacing:10) {
+                VStack(alignment:.leading,spacing:5) {
+                    HStack { Text("CPU"); Spacer(); Text(meter.cpu).monospacedDigit().foregroundStyle(mint) }
+                    GeometryReader { g in
+                        HStack(alignment:.bottom,spacing:2) {
+                            ForEach(0..<30,id:\.self) { i in
+                                let j=i+meter.history.count-30
+                                RoundedRectangle(cornerRadius:2).fill(j<0 ? .white.opacity(0.13) : mint).frame(height:j<0 ? 2 : max(2,g.size.height*meter.history[j]))
+                            }
+                        }.frame(maxHeight:.infinity,alignment:.bottom)
+                    }
+                    Button { state.togglePercentage() } label: {
+                        HStack { Text("收起时显示占比"); Spacer(); switchKnob(meter.percentage) }.contentShape(Rectangle())
+                    }.foregroundStyle(.white.opacity(0.78)).accessibilityValue(meter.percentage ? "开" : "关")
+                }.padding(.horizontal,12).padding(.vertical,9).frame(maxWidth:.infinity,maxHeight:.infinity).background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+                VStack(alignment:.leading,spacing:5) {
+                    HStack { Text("内存估算"); Spacer(); Text(meter.used.map { String(format:"%.1f / %.0f GiB",$0,meter.total) } ?? "—").foregroundStyle(lilac).monospacedDigit() }
+                    GeometryReader { g in
+                        Capsule().fill(.white.opacity(0.12)).overlay(alignment:.leading) {
+                            Capsule().fill(lilac).frame(width:g.size.width*min(1,(meter.used ?? 0)/meter.total))
+                        }
+                    }.frame(height:5).frame(maxHeight:.infinity)
+                    Button { state.toggle() } label:{
+                        HStack(spacing:5) {
+                            RunnerIcon(style:meter.style).frame(width:24,height:15)
+                            Text(state.reduce ? "已减少动态效果" : "显示" + meter.style.title)
+                            Spacer()
+                            switchKnob(meter.runner && !state.reduce)
+                        }.contentShape(Rectangle())
+                    }.foregroundStyle(.white.opacity(0.78)).disabled(state.reduce)
+                    .accessibilityValue(meter.runner && !state.reduce ? "开" : "关")
+                }.padding(.horizontal,12).padding(.vertical,9).frame(maxWidth:.infinity,maxHeight:.infinity).background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+            }.font(.system(size:12,weight:.medium))
+        }
+    }
+    func control(_ icon:String,_ code:Int,_ label:String) -> some View {
+        Button { player.control(code) } label: { Image(systemName:icon).frame(width:code==2 ? 33:24,height:33).contentShape(Rectangle()) }.help(label).accessibilityLabel(label)
+    }
+    var tray:some View {
+        VStack(spacing:5) {
+            if shelf.items.isEmpty {
+                VStack(spacing:9) {
+                    Image(systemName:"tray.and.arrow.down").font(.system(size:28)).foregroundStyle(mint)
+                    Text("拖入文件、链接或文字").font(.headline)
+                    Text("在这里暂存，再拖到其他应用").font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing:4) {
+                        ForEach(shelf.items) { item in
+                            HStack {
+                                HStack {
+                                    Image(systemName:item.icon).foregroundStyle(item.result ? mint : lilac).frame(width:20)
+                                    Text(verbatim:item.title).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                }.contentShape(Rectangle()).onDrag { item.provider }.help(item.url?.path ?? item.title)
+                                if item.text != nil { Button("作为要求") { state.work(item) }.foregroundStyle(mint).font(.caption) }
+                                Button { shelf.items.removeAll { $0.id == item.id }; shelf.note = "" } label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }.help("移除引用")
+                            }.padding(.horizontal,10).frame(height:34).background(.white.opacity(0.09),in:RoundedRectangle(cornerRadius:9))
+                        }
+                    }
+                }
+            }
+            Text(shelf.note.isEmpty ? "退出清空暂存 · 移除不会删除原件" : shelf.note).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

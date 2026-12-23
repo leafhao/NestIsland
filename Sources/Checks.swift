@@ -1,0 +1,350 @@
+import SwiftUI
+extension App {
+    func smoke() {
+        Task { @MainActor in
+            try? await Task.sleep(for:.seconds(2.3))
+            print("idle", panel.frame, panel.isVisible)
+            precondition(panel.isVisible && panel.frame.maxY == screen?.frame.maxY)
+            snap(panel,"idle")
+            for flags in 0..<4 {
+                meter.percentage = flags & 1 != 0
+                meter.runner = flags & 2 != 0
+                updateWings()
+                try? await Task.sleep(for:.milliseconds(160))
+                precondition(panel.frame == compactFrame)
+                snap(panel,"wings-"+String(flags))
+            }
+            meter.percentage=false; meter.runner=false
+            updateWings()
+            expand()
+            try? await Task.sleep(for:.milliseconds(650))
+            print("expanded",panel.frame)
+            precondition(panel.frame.maxY == screen?.frame.maxY && panel.frame.width >= 444)
+            snap(panel,"island")
+            let fixture=Song(source:"com.netease.163music",title:"晚风经过",artist:"NestIsland 演示",playing:true,cover:nil,duration:226,elapsed:62)
+            player.song=fixture
+            player.lyrics.preview([LyricLine(start:1,text:"云在山的另一边，慢慢走过草地")])
+            meter.runner=true; meter.style = .rabbit
+            meter.percentage=true
+            meter.history = (0..<30).map { (idx:Int) -> Double in
+                let x=Double(idx)
+                let value=0.39 + 0.21*sin(x*0.52)
+                return value + 0.11*cos(x*1.7)
+            }
+            for viewMode in MusicMode.allCases {
+                mode(viewMode)
+                try? await Task.sleep(for:.milliseconds(300))
+                snap(panel,"expanded-"+viewMode.rawValue)
+                collapse()
+                try? await Task.sleep(for:.milliseconds(360))
+                precondition(panel.frame == compactFrame)
+                precondition(panel.frame.height==state.cutHeight)
+                snap(panel,"compact-"+viewMode.rawValue)
+                if viewMode == .lyrics {
+                    meter.runner=false; meter.percentage=false
+                    updateWings()
+                    let words="云在山的另一边慢慢走过草地"
+                    for offset in [1,5] {
+                        player.song=Song(source:fixture.source,title:fixture.title,artist:fixture.artist,playing:false,cover:nil,duration:226,elapsed:Double(offset))
+                        player.lyrics.preview([LyricLine(start:0,text:words),LyricLine(start:6,text:"晚风经过")])
+                        try? await Task.sleep(for:.milliseconds(180))
+                        precondition(panel.frame == compactFrame && panel.frame.height==state.cutHeight)
+                        print("lyrics",panel.frame,"page",offset)
+                        snap(panel,"lyrics-page-"+String(offset))
+                    }
+                    meter.runner=true; meter.percentage=true
+                    player.song=fixture
+                    player.lyrics.preview([LyricLine(start:1,text:"云在山的另一边，慢慢走过草地")])
+                    updateWings()
+                }
+                expand()
+                try? await Task.sleep(for:.milliseconds(380))
+            }
+            meter.percentage=false
+            updateWings()
+            try? await Task.sleep(for:.milliseconds(200))
+            snap(panel,"percent-off")
+            shelf.add(Material(text:"原图、复现步骤、运行日志"))
+            shelf.add(Material(text:"复现步骤：连接外屏，然后切换主屏。"))
+            state.tray=true
+            try? await Task.sleep(for:.milliseconds(300))
+            snap(panel,"shelf")
+            work(shelf.items.last)
+            organizer.local()
+            try? await Task.sleep(for:.milliseconds(450))
+            if let w=editor { snap(w,"work") }
+            precondition(editor?.isVisible == true && organizer.rows.count == 3)
+            state.settings()
+            try? await Task.sleep(for:.milliseconds(400))
+            guard let w=preferences else {fatalError("Settings window missing")}
+            precondition(w.isVisible && route.page == .island && !route.loadedAPI)
+            snap(w,"settings")
+            for style in RunnerStyle.allCases {
+                chooseStyle(style)
+                try? await Task.sleep(for:.milliseconds(130))
+                precondition(meter.style==style && panel.frame==compactFrame && panel.frame.height==state.cutHeight)
+                snap(panel,"runner-"+style.rawValue)
+            }
+            chooseStyle(.rabbit)
+            runner(); percentage()
+            precondition(!meter.runner && meter.percentage && state.wings.left==82)
+            runner(); percentage()
+            player.enabled=true; player.live=false; player.external=false
+            route.select(.music,draft:draft,organizer:organizer)
+            mode(.wave); precondition(player.mode == .wave)
+            toggleAudio(); toggleExternal(); music()
+            precondition(player.live && player.external && !player.enabled)
+            toggleAudio(); toggleExternal(); music(); mode(.lyrics)
+            try? await Task.sleep(for:.milliseconds(350))
+            precondition(!route.loadedAPI && player.enabled)
+            snap(w,"settings-music")
+            openAPISettings()
+            precondition(preferences === w && route.page == .api && route.loadedAPI)
+            try? await Task.sleep(for:.milliseconds(350))
+            snap(w,"settings-api")
+            draft.address="https://example.com/v1"
+            draft.models=(1...12).map { "example-model-"+String($0) }
+            draft.choose("example-model-2")
+            try? await Task.sleep(for:.milliseconds(400))
+            snap(w,"models")
+            openSettings()
+            precondition(route.page == .island && draft.modelID=="example-model-2")
+            openAPISettings()
+            precondition(draft.modelID=="example-model-2")
+            w.performClose(nil)
+            precondition(!w.isVisible && !route.loadedAPI && draft.key.isEmpty)
+            state.settings()
+            precondition(w.isVisible && route.page == .island && !route.loadedAPI)
+            privacy()
+            precondition(!w.isVisible && !panel.isVisible && editor?.isVisible == false)
+            print("privacy",hidden,"panel",panel.isVisible,"work",editor?.isVisible ?? false)
+            quit()
+        }
+    }
+    func snap(_ window:NSWindow, _ name:String) {
+        guard let view=window.contentView, let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else {return}
+        view.cacheDisplay(in:view.bounds,to:rep)
+        try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"build/"+name+".png"))
+    }
+}
+
+func waitFor(_ test:()->Bool) {
+    let deadline=Date().addingTimeInterval(4)
+    while !test() && Date() < deadline { RunLoop.current.run(until:Date().addingTimeInterval(0.01)) }
+    precondition(test(),"timed out")
+}
+func testLoopback(_ port:UInt16) {
+    let s=Shelf()
+    s.add(Material(text:"PRIVATE TEXT NOT TO LEAVE APP"))
+    let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:true)
+    defer { try? FileManager.default.removeItem(at:tmp) }
+    let url=tmp.appendingPathComponent("原图.png")
+    try! Data("PRIVATE FILE".utf8).write(to:url)
+    s.add(Material(url))
+    let o=Organizer(s)
+    o.address="http://127.0.0.1:\(port)/v1/chat/completions"
+    o.key="local-test"; o.model="sample"; o.need="原图、复现步骤、运行日志"
+    o.send(); waitFor { !o.working }
+    precondition(o.rows.count == 3 && o.rows[0].file == s.items[0].id && o.rows[1].file == s.items[1].id && o.rows[2].file == nil)
+    o.model="redirect"; o.send(); waitFor { !o.working }
+    precondition(o.message.contains("307"))
+    o.model="slow"; o.send()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.15))
+    o.invalidate()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.55))
+    precondition(o.rows.isEmpty && !o.working)
+    o.address=""; precondition(o.key.isEmpty)
+    let d=Draft()
+    d.address="http://127.0.0.1:\(port)/v1"
+    d.model="probe"; d.key="local-test"
+    d.test(); waitFor { !d.testing }
+    precondition(d.success)
+    d.address="https://example.org"
+    precondition(d.key.isEmpty)
+    d.address="http://127.0.0.1:\(port)/prefix/v1/chat/completions"
+    func get(_ key:String) {
+        d.key=key; d.fetchModels(); waitFor { !d.fetching }
+    }
+    get("catalog")
+    precondition(d.models==["alpha-2","alpha-10","other"] && !d.valid)
+    d.search="ALPHA"
+    precondition(d.filtered==["alpha-2","alpha-10"])
+    d.choose("alpha-10")
+    precondition(d.valid && d.modelID=="alpha-10")
+    get("reject")
+    precondition(d.models.isEmpty && d.manual && d.message.contains("401"))
+    get("moved")
+    precondition(d.models.isEmpty && d.manual && d.message.contains("重定向"))
+    get("empty")
+    precondition(d.models.isEmpty && d.manual && d.message.contains("未找到"))
+    d.model=""; d.key="wait"; d.fetchModels()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.15))
+    get("")
+    RunLoop.current.run(until:Date().addingTimeInterval(0.45))
+    precondition(d.models==["solo"] && d.modelID=="solo" && d.valid)
+    d.address="https://example.org"
+    precondition(d.models.isEmpty && d.modelID.isEmpty)
+}
+func runTests() {
+    do { try checks() } catch { fatalError(error.localizedDescription) }
+}
+func checks() throws {
+    let lyric=TimedLyrics.parse("[ar:Test]\n[offset:100]\n[00:05.35][00:12.2]second\n[00:00.100]first\n[bad timestamp]")
+    precondition(lyric.count == 3 && lyric[0].text=="first")
+    precondition(abs(lyric[1].start-5.25)<0.0001 && abs(lyric[2].start-12.1)<0.0001)
+    precondition(TimedLyrics.current(lyric,at:5.24)?.text=="first")
+    precondition(TimedLyrics.current(lyric,at:5.25)?.text=="second")
+    let base:[String:Any]=["bundleIdentifier":"com.netease.163music","title":"Demo","playing":true,"playbackRate":1.5,"elapsedTimeMicros":20_000_000,"durationMicros":120_000_000,"timestampEpochMicros":1_000_000]
+    let demoSong=Song.decode(base)!
+    precondition(demoSong.position(at:Date(timeIntervalSince1970:5)) == 26)
+    precondition(demoSong.position(at:Date(timeIntervalSince1970:1000)) == 120)
+    var paused=base; paused["playing"]=false
+    precondition(Song.decode(paused)!.position(at:Date())==20)
+    let testFeed=LyricFeed()
+    let first=Track(source:"com.apple.Music",title:"One",artist:"Artist",duration:120)
+    let next=Track(source:"com.apple.Music",title:"Two",artist:"Artist",duration:120)
+    testFeed.update(first,allowExternal:false)
+    testFeed.preview(lyric)
+    testFeed.update(next,allowExternal:false)
+    precondition(testFeed.lines.isEmpty)
+    testFeed.update(nil,allowExternal:false)
+    precondition(testFeed.lines.isEmpty && testFeed.status.isEmpty)
+    precondition(first.fits(title:"one",artists:["Artist"],seconds:121))
+    precondition(!first.fits(title:"One",artists:["Another"],seconds:120))
+    precondition(!first.fits(title:"One",artists:["Artist"],seconds:280))
+    precondition(TimedLyrics.current(lyric,at:12.25)?.text=="second")
+    precondition(TimedLyrics.current(lyric,at:1.1)?.text=="first")
+    precondition(TimedLyrics.parse("[00:60.01]invalid").isEmpty)
+    let line=LyricLine(start:2,text:"云在山的另一边慢慢走过草地")
+    precondition(line.pages.count==2 && line.pages.joined()==line.text)
+    precondition(line.page(at:2,until:8)==line.pages.first && line.page(at:7.9,until:8)==line.pages.last)
+    precondition(line.page(at:3,until:8)==line.pages.first)
+    precondition(LyricLine(start:0,text:"晚风经过").pages==["晚风经过"])
+    let comma=LyricLine(start:0,text:"云在山的另一边，慢慢走过草地")
+    precondition(comma.pages==["云在山的另一边，","慢慢走过草地"])
+    let emoji=LyricLine(start:5,text:"一二三四五六七八九👩‍💻一起散步")
+    precondition(emoji.pages.joined()==emoji.text && emoji.pages.contains{$0.contains("👩‍💻")})
+    for display in MusicMode.allCases {
+        let w=Wings(percentage:false,indicator:false,music:true,shelf:false,mode:display)
+        precondition(w.left>0 && (w.right>0)==(display != .standard))
+        precondition(w.caption == (display == .lyrics))
+        for flags in 0..<8 {
+            let bars=Wings(percentage:flags&1 != 0,indicator:flags&2 != 0,music:true,shelf:flags&4 != 0,mode:display)
+            for h:CGFloat in [28,32,38] {
+                let frame=bars.idleFrame(mid:756,top:982,width:185,height:h)
+                precondition(frame.height==h && frame.maxY==982 && frame.minX+bars.left==664)
+                precondition(!HoverArea.contains(.init(x:756,y:frame.minY-10),frame:frame,expanded:false))
+            }
+        }
+        let idle=Wings(percentage:false,indicator:false,music:false,shelf:false,mode:display)
+        precondition(idle.empty && !idle.caption)
+    }
+    let runners:[RunnerStyle:(Int,Int)]=[.cat:(5,63),.rabbit:(5,43),.shiba:(8,58),.corgi:(7,61),.fox:(8,65)]
+    precondition(runners.count+1==RunnerStyle.allCases.count && RunnerStyle.bars.frames.isEmpty)
+    for (style,expected) in runners {
+        precondition(style.frames.count==expected.0 && style.frames.allSatisfy{$0.width==expected.1 && $0.height==36})
+        precondition(style.menuImage?.isTemplate==true)
+    }
+    let f=NSRect(x:609,y:950,width:295,height:32)
+    precondition(HoverArea.contains(.init(x:756,y:982),frame:f,expanded:false))
+    precondition(!HoverArea.contains(.init(x:756,y:983),frame:f,expanded:false))
+    precondition(!HoverArea.contains(.init(x:1500,y:982),frame:f,expanded:false))
+    precondition(APIProfile.normalize("https://example.org/v1")?.absoluteString == "https://example.org/v1/chat/completions")
+    precondition(APIProfile.normalize("https://example.org/v1/chat/completions")?.absoluteString == "https://example.org/v1/chat/completions")
+    precondition(APIProfile.normalize("https://example.org")?.absoluteString == "https://example.org/v1/chat/completions")
+    precondition(APIProfile.normalize("http://example.org/v1") == nil)
+    for addr in ["https://example.org","https://example.org/v1/","https://example.org/v1/models","https://example.org/v1/chat/completions/"] {
+        let catalog=ModelCatalog.endpoint(for:APIProfile.normalize(addr)!)
+        precondition(catalog?.absoluteString=="https://example.org/v1/models", "bad endpoint: "+addr+" -> "+String(describing:catalog))
+    }
+    let alt=try ModelCatalog.parse(Data(#"{"models":[{"name":"demo"}]}"#.utf8))
+    precondition(alt==["demo"])
+    for flags in 0..<16 {
+        let wings=Wings(percentage:flags&1 != 0,indicator:flags&2 != 0,music:flags&4 != 0,shelf:flags&8 != 0)
+        let rect=wings.idleFrame(mid:756,top:982,width:185,height:32)
+        precondition(rect.minX == (flags&5 == 5 ? 582 : (flags&5 != 0 ? 609:664)) && rect.maxX == (flags&10 != 0 ? 904:849))
+        precondition(wings.empty == (flags == 0))
+        precondition(HoverArea.contains(.init(x:756,y:982),frame:rect,expanded:false))
+    }
+    let suite="nest-test-"+UUID().uuidString
+    let defaults=UserDefaults(suiteName:suite)!
+    defer { defaults.removePersistentDomain(forName:suite) }
+    let saved="https://example.org/v1/chat/completions"
+    defaults.set(["url":saved,"remember":true,"model":"mock"],forKey:"apiProfile")
+    let launch=Organizer(Shelf())
+    APIProfile.restore(launch,defaults:defaults)
+    precondition(launch.key.isEmpty && launch.address==saved && launch.model=="mock")
+    precondition(APIProfile.savedKey(at:saved,defaults:defaults))
+    precondition(!APIProfile.savedKey(at:"https://example.net/v1/chat/completions",defaults:defaults))
+    defaults.removeObject(forKey:"apiProfile")
+    let settings=Organizer(Shelf())
+    try APIProfile.save(settings,url:"https://example.org/v1/chat/completions",model:"test-model",key:"test-volatile",remember:false,defaults:defaults)
+    let restored=Organizer(Shelf())
+    APIProfile.restore(restored,defaults:defaults)
+    precondition(restored.key.isEmpty && restored.model=="test-model" && restored.address==settings.address)
+    precondition(!String(describing:defaults.dictionary(forKey:"apiProfile")).contains("test-volatile"))
+    for flags in 0..<16 {
+        let show=Placement.allowed(builtIn:flags&1 != 0,active:flags&2 != 0,mirror:flags&4 != 0,hidden:flags&8 != 0)
+        precondition(show == (flags == 3))
+    }
+    let a=Counters(user:.max,system:1,idle:0,nice:0)
+    let b=Counters(user:0,system:2,idle:6,nice:0)
+    precondition(b.since(a)==0.25 && a.since(a)==nil)
+    precondition(Counters.memory() != nil)
+    let monitor=Monitor()
+    for (load,expected) in [(0.01,0.45),(0.12,0.95),(0.4,1.55),(0.8,2.3)] {
+        monitor.history=[load]; precondition(monitor.speed==Float(expected))
+    }
+    for id in ["com.netease.163music","com.tencent.QQMusicMac","com.apple.Music"] {
+        let song=Song.decode(["bundleIdentifier":id,"title":"示例","playing":true])
+        precondition(song?.source == id && song?.playing == true)
+    }
+    precondition(Song.decode(["bundleIdentifier":"com.apple.Safari","title":"movie"]) == nil)
+    precondition(Planner.endpoint("http://remote.invalid/v1/chat/completions")==nil)
+    precondition(Planner.endpoint("https://user:pwd@example.org/v1/chat/completions")==nil)
+    precondition(Planner.endpoint("https://example.org/v1/chat/completions") != nil)
+    precondition((try? Planner.parse(Data("{}".utf8),files:[])) == nil)
+    let fm=FileManager.default
+    let tmp=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at:tmp,withIntermediateDirectories:true)
+    defer { try? fm.removeItem(at:tmp) }
+    let picture=tmp.appendingPathComponent("原图.png")
+    let log=tmp.appendingPathComponent("app.log")
+    let link=tmp.appendingPathComponent("symlink")
+    try Data("image".utf8).write(to:picture)
+    try Data("log".utf8).write(to:log)
+    try fm.createSymbolicLink(at:link,withDestinationURL:log)
+    precondition(!Material(link).eligible && !Material(tmp).eligible)
+    let s=Shelf()
+    s.add(Material(picture)); s.add(Material(picture))
+    precondition(s.items.count==1)
+    let text=Material(text:"复现步骤：接入外屏")
+    s.add(text)
+    let need="原图、复现步骤、运行日志"
+    let empty=Pack.local(need,s.items)
+    precondition(empty.count==3 && !Pack.valid(empty,s.items))
+    precondition((try? Pack.make(empty,files:s.items,root:tmp)) == nil)
+    s.add(Material(log))
+    var list=Pack.local(need,s.items)
+    list.append(list[0])
+    let result=try Pack.make(list,files:s.items,root:tmp)
+    let out=tmp.appendingPathComponent("unpacked")
+    let p=Process(); p.executableURL=URL(fileURLWithPath:"/usr/bin/ditto")
+    p.arguments=["-x","-k",result.path,out.path]
+    try p.run(); p.waitUntilExit()
+    precondition(p.terminationStatus==0)
+    let paths=try fm.contentsOfDirectory(at:out,includingPropertiesForKeys:nil)
+    let bytes=try paths.map{try String(contentsOf:$0,encoding:.utf8)}
+    precondition(paths.count==3 && Set(bytes)==Set(["image","log",text.text!]))
+    let original=try Data(contentsOf:picture)
+    precondition(original==Data("image".utf8))
+    let drop=Shelf()
+    precondition(drop.receive([text.provider,Material(picture).provider,Material(URL(string:"https://example.org/test")!).provider]))
+    waitFor { drop.items.count == 3 }
+    precondition(drop.items.contains{$0.url==picture} && drop.items.contains{$0.text==text.text} && drop.items.contains{$0.url?.host=="example.org"})
+    try fm.removeItem(at:log)
+    try fm.createSymbolicLink(at:log,withDestinationURL:picture)
+    precondition((try? Pack.make(list,files:s.items,root:tmp)) == nil)
+    print("Display, CPU, media fixtures, lyrics, URL rules, drag providers, ZIP round-trip, missing items, symlink tests passed")
+}

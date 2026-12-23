@@ -1,0 +1,12 @@
+RunCat Runner Gallery
+https://github.com/runcat-dev/RunnerGallery/tree/6712e3c4871e239282bdea1b826d67f5e157d04c
+Revision 6712e3c4871e239282bdea1b826d67f5e157d04c
+
+Classic Cat, Rabbit, Shiba Inu, Welsh Corgi and Fox
+Author of all five runners: Takuto Nakamura (Kyome22)
+Distributed under the Apache License, Version 2.0. See LICENSE in this folder.
+See also the original metadata.json alongside each set of frames.
+
+The frame PNGs and metadata are unmodified. NestIsland renders the original
+monochrome frames as templates and adjusts playback speed based on CPU load.
+NestIsland is independent of RunCat and is not endorsed by the authors.

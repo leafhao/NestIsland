@@ -1,0 +1,19 @@
+.research/
+build/
+.DS_Store
+
+# Local Swift, Python and editor files
+.build/
+DerivedData/
+xcuserdata/
+__pycache__/
+*.pyc
+
+# Local secrets and signing files
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.pem
+*.mobileprovision
