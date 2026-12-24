@@ -33,8 +33,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     let panel = NotchPanel(contentRect:.init(x:0,y:0,width:300,height:32),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.11"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.13"
     let route=SettingsRoute()
+    lazy var loginItem = testing ? LoginItem(service:TestLoginService()) : LoginItem()
     let draft=Draft()
     var status:NSStatusItem!
     var key:HotKey?
@@ -79,6 +80,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         v.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect,.enabledDuringMouseDrag],owner:panel,userInfo:nil))
         panel.pair = { [weak self] _ in self?.pointerMoved() }
         state.expand = { [weak self] in self?.expand() }
+        state.openActivityMonitor = { [weak self] in self?.openActivityMonitor() }
         state.togglePercentage = { [weak self] in self?.percentage() }
         state.toggle = { [weak self] in self?.runner() }
         state.leave = { [weak self] in self?.pointerMoved(force:true) }
@@ -133,6 +135,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             preferences=w
         }
         guard let w=preferences else {return}
+        if page == .island {loginItem.refresh()}
         route.select(page,draft:draft,organizer:organizer)
         w.setFrameOrigin(.init(x:s.visibleFrame.midX-w.frame.width/2,y:s.visibleFrame.midY-w.frame.height/2))
         if !testing { NSApp.activate(ignoringOtherApps:true) }
@@ -161,6 +164,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         } else if !hidden { add("内屏不可用或正在镜像",nil) }
         m.addItem(.separator())
         add("演示模式" + (key == nil ? "" : "    ⌃⌥⌘I"),#selector(privacy),hidden)
+        add("打开活动监视器",#selector(openActivityMonitor))
         add("收起时显示 CPU 占比",#selector(percentage),meter.percentage)
         add("显示负载样式",#selector(runner),meter.runner)
         let look=NSMenuItem(title:"负载样式",action:nil,keyEquivalent:"")
@@ -312,6 +316,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         suppressed=insideIsland()
         wasInside=suppressed
         resize(to:compactFrame,duration:state.hoverSpeed.closing)
+    }
+    @objc func openActivityMonitor() {
+        if state.expanded {collapse()}
+        guard !testing else {return}
+        let workspace=NSWorkspace.shared
+        guard let url=workspace.urlForApplication(withBundleIdentifier:"com.apple.ActivityMonitor") else {
+            let alert=NSAlert()
+            alert.messageText="找不到活动监视器"
+            alert.informativeText="请检查「应用程序」中的「实用工具」文件夹。"
+            alert.runModal()
+            return
+        }
+        let config=NSWorkspace.OpenConfiguration()
+        config.activates=true
+        config.createsNewApplicationInstance=false
+        workspace.openApplication(at:url,configuration:config) { _,error in
+            if let error {DispatchQueue.main.async {NSApp.presentError(error)}}
+        }
     }
     @objc func openShelf() { state.tray=true; expand() }
     @objc func openWork() { work(nil) }

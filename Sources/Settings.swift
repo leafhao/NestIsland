@@ -132,7 +132,11 @@ private struct DisplayOptions:View {
     }
     var body:some View {
         VStack(alignment:.leading,spacing:15) {
-            Text(SettingsPage.island.rawValue).font(.title2.bold())
+            HStack {
+                Text(SettingsPage.island.rawValue).font(.title2.bold())
+                Spacer()
+                LoginItemSwitch(item:app.loginItem)
+            }
             SettingsGroup("收起时显示") {
                 SettingSwitch("CPU 占比","在刘海左侧显示。展开后，概览始终显示占比和趋势。",meter.percentage,change:app.percentage)
                 Divider()

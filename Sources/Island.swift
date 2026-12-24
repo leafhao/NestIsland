@@ -38,6 +38,7 @@ final class IslandState: ObservableObject {
     var leave: () -> Void = {}
     var work: (Material?) -> Void = {_ in}
     var toggle: () -> Void = {}
+    var openActivityMonitor: () -> Void = {}
     var togglePercentage: () -> Void = {}
     var settings: () -> Void = {}
     var selectMode:(MusicMode)->Void = {_ in}
@@ -58,6 +59,48 @@ struct Contour: Shape {
         p.addQuadCurve(to:.init(x:x,y:0),control:.init(x:x-lip,y:0))
         p.closeSubpath()
         return p
+    }
+}
+
+// The chart and the display switch are sibling controls with separate hit areas.
+private struct MonitorCard<Chart:View,Footer:View>:View {
+    let title:String
+    let value:String
+    let tint:Color
+    let open:()->Void
+    @ViewBuilder let chart:()->Chart
+    @ViewBuilder let footer:()->Footer
+    // Select the property wrapper explicitly for Command Line Tools without SwiftUIMacros.
+    private typealias HoverState = SwiftUI.State<Bool>
+    @HoverState private var hovering=false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body:some View {
+        VStack(spacing:0) {
+            Button(action:open) {
+                VStack(spacing:5) {
+                    HStack(spacing:4) {
+                        Text(title)
+                        Image(systemName:"arrow.up.right").font(.system(size:9,weight:.semibold))
+                            .foregroundStyle(hovering ? tint : .white.opacity(0.52))
+                        Spacer(minLength:2)
+                        Text(value).foregroundStyle(tint).monospacedDigit()
+                    }.lineLimit(1).minimumScaleFactor(0.85)
+                    chart()
+                }
+                .padding(.horizontal,12).padding(.top,9).padding(.bottom,3)
+                .contentShape(Rectangle())
+            }
+            .onHover {hovering=$0}
+            .help("打开活动监视器")
+            .accessibilityLabel("\(title)，打开活动监视器")
+            .accessibilityValue(value)
+            footer().padding(.horizontal,12).padding(.top,2).padding(.bottom,9)
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+        .background(tint.opacity(hovering ? 0.10 : 0),in:RoundedRectangle(cornerRadius:14))
+        .animation(reduce ? nil : .easeOut(duration:0.13),value:hovering)
     }
 }
 
@@ -202,8 +245,7 @@ struct Island:View {
             nowPlaying
             modes
             HStack(spacing:10) {
-                VStack(alignment:.leading,spacing:5) {
-                    HStack { Text("CPU"); Spacer(); Text(meter.cpu).monospacedDigit().foregroundStyle(mint) }
+                MonitorCard(title:"CPU",value:meter.cpu,tint:mint,open:state.openActivityMonitor) {
                     GeometryReader { g in
                         HStack(alignment:.bottom,spacing:2) {
                             ForEach(0..<30,id:\.self) { i in
@@ -212,17 +254,19 @@ struct Island:View {
                             }
                         }.frame(maxHeight:.infinity,alignment:.bottom)
                     }
+                } footer: {
                     Button { state.togglePercentage() } label: {
                         HStack { Text("收起时显示占比"); Spacer(); switchKnob(meter.percentage) }.contentShape(Rectangle())
                     }.foregroundStyle(.white.opacity(0.78)).accessibilityValue(meter.percentage ? "开" : "关")
-                }.padding(.horizontal,12).padding(.vertical,9).frame(maxWidth:.infinity,maxHeight:.infinity).background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
-                VStack(alignment:.leading,spacing:5) {
-                    HStack { Text("内存估算"); Spacer(); Text(meter.used.map { String(format:"%.1f / %.0f GiB",$0,meter.total) } ?? "—").foregroundStyle(lilac).monospacedDigit() }
+                }
+                let memory=meter.used.map { String(format:"%.1f / %.0f GiB",$0,meter.total) } ?? "—"
+                MonitorCard(title:"内存估算",value:memory,tint:lilac,open:state.openActivityMonitor) {
                     GeometryReader { g in
                         Capsule().fill(.white.opacity(0.12)).overlay(alignment:.leading) {
                             Capsule().fill(lilac).frame(width:g.size.width*min(1,(meter.used ?? 0)/meter.total))
                         }
                     }.frame(height:5).frame(maxHeight:.infinity)
+                } footer: {
                     Button { state.toggle() } label:{
                         HStack(spacing:5) {
                             RunnerIcon(style:meter.style).frame(width:24,height:15)
@@ -232,7 +276,7 @@ struct Island:View {
                         }.contentShape(Rectangle())
                     }.foregroundStyle(.white.opacity(0.78)).disabled(state.reduce)
                     .accessibilityValue(meter.runner && !state.reduce ? "开" : "关")
-                }.padding(.horizontal,12).padding(.vertical,9).frame(maxWidth:.infinity,maxHeight:.infinity).background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+                }
             }.font(.system(size:12,weight:.medium))
         }
     }

@@ -1,5 +1,6 @@
 import SwiftUI
 import SQLite3
+import ServiceManagement
 private extension AudioMeter {
     // Render the smoke-test fixture through the same FFT without a process tap.
     func previewSpectrum() {
@@ -82,6 +83,13 @@ extension App {
             print("expanded",panel.frame)
             precondition(panel.frame.maxY == screen?.frame.maxY && panel.frame.width >= 444)
             snap(panel,"island")
+            precondition(status.menu?.items.contains { $0.action == #selector(openActivityMonitor) } == true)
+            state.openActivityMonitor()
+            precondition(!state.expanded && !meter.percentage && !meter.runner)
+            try? await Task.sleep(for:.milliseconds(450))
+            precondition(panel.frame == compactFrame)
+            expand()
+            try? await Task.sleep(for:.milliseconds(560))
             let fixture=Song(source:"com.netease.163music",title:"晚风经过",artist:"NestIsland 演示",playing:true,cover:nil,duration:226,elapsed:62)
             player.song=fixture
             player.lyrics.preview([LyricLine(start:1,text:"云在山的另一边，慢慢走过草地")])
@@ -481,7 +489,61 @@ private func checkLyricSources() throws {
     check("Cancelled result",feed.status == .ready && feed.lines.isEmpty)
 }
 
+// The smoke window and unit tests must never change the user's login items.
+final class TestLoginService:LoginItemService {
+    var status:SMAppService.Status = .notRegistered
+    var registration:SMAppService.Status = .enabled
+    var fail=false
+    var writes=0
+    func register() throws {
+        writes+=1
+        if fail {throw CocoaError(.fileWriteNoPermission)}
+        status=registration
+    }
+    func unregister() throws {
+        writes+=1
+        if fail {throw CocoaError(.fileWriteNoPermission)}
+        status = .notRegistered
+    }
+}
+
+private func checkLoginItem() {
+    let service=TestLoginService()
+    let item=LoginItem(service:service)
+    item.refresh()
+    precondition(!item.enabled && service.writes==0)
+    item.setEnabled(true)
+    item.setEnabled(true)
+    precondition(item.enabled && service.writes==1)
+    service.fail=true
+    item.setEnabled(false)
+    precondition(item.enabled && item.failure != nil)
+    service.fail=false
+    item.setEnabled(false)
+    precondition(!item.enabled && item.failure==nil)
+    service.fail=true
+    item.setEnabled(true)
+    precondition(!item.enabled && item.failure != nil)
+    service.fail=false
+    service.registration = .requiresApproval
+    item.setEnabled(true)
+    precondition(!item.enabled && item.status == .requiresApproval && item.failure==nil)
+    let writes=service.writes
+    item.setEnabled(true)
+    service.status = .enabled
+    item.refresh()
+    precondition(item.enabled)
+    service.status = .notRegistered
+    item.refresh()
+    precondition(!item.enabled && service.writes==writes)
+    service.registration = .notFound
+    item.setEnabled(true)
+    precondition(!item.enabled && item.failure != nil)
+    print("Login item registration, approval, external changes and failure handling passed")
+}
+
 func checks() throws {
+    checkLoginItem()
     try checkQueuedLyrics()
     try checkLyricSources()
     checkSpectrum()
