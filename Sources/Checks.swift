@@ -1,4 +1,5 @@
 import SwiftUI
+import SQLite3
 private extension AudioMeter {
     // Render the smoke-test fixture through the same FFT without a process tap.
     func previewSpectrum() {
@@ -51,7 +52,31 @@ extension App {
                 snap(panel,"wings-"+String(flags))
             }
             meter.percentage=false; meter.runner=false
-            updateWings()
+            player.enabled=true
+            mode(.lyrics)
+            let clientID=Player.netEaseID
+            let icon=NSRunningApplication.runningApplications(withBundleIdentifier:clientID).first?.icon
+            player.clientChanged(id:clientID,pid:10,icon:icon,terminated:false)
+            try? await Task.sleep(for:.milliseconds(320))
+            precondition(!state.wings.caption && state.wings.left==55 && state.wings.right==0)
+            precondition(panel.frame==compactFrame && player.song==nil && player.mode == .lyrics)
+            snap(panel,"player-waiting")
+            expand()
+            try? await Task.sleep(for:.milliseconds(650))
+            snap(panel,"player-waiting-open")
+            collapse()
+            try? await Task.sleep(for:.milliseconds(400))
+            player.song=Song(source:clientID,title:"Test",artist:"Test",playing:true,cover:nil,pid:10)
+            try? await Task.sleep(for:.milliseconds(320))
+            precondition(state.wings.caption && panel.frame==compactFrame)
+            player.clientChanged(id:clientID,pid:11,icon:icon,terminated:false)
+            player.clientChanged(id:clientID,pid:10,icon:nil,terminated:true)
+            try? await Task.sleep(for:.milliseconds(320))
+            precondition(player.netEaseClient?.pid==11 && player.song==nil && state.wings.left==55 && !state.wings.caption)
+            player.clientChanged(id:clientID,pid:11,icon:nil,terminated:true)
+            try? await Task.sleep(for:.milliseconds(320))
+            precondition(state.wings.empty && panel.frame==compactFrame)
+            mode(.standard)
             expand()
             try? await Task.sleep(for:.milliseconds(650))
             print("expanded",panel.frame)
@@ -325,7 +350,140 @@ private func checkSpectrum() {
         }
     }
 }
+private func checkQueuedLyrics() throws {
+    let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:path) }
+    let track=Track(source:"com.netease.163music",title:"Demo Song（Live）",artist:"A/B",duration:123,album:"Live")
+    let queue = #"""
+    {"list":[
+        {"resourceType":"voice","track":{"name":"Demo Song(Live)","id":"11","artists":[{"name":"B"}],"duration":123000}},
+        {"resourceType":"track","track":{"name":"Demo Song","id":"12","artists":[{"name":"B"}],"duration":123000}},
+        {"resourceType":"track","track":{"name":"Demo Song(Live)","id":"13","artists":[{"name":"C"}],"duration":123000}},
+        {"resourceType":"track","track":{"name":"Demo Song(Live)","id":"14","artists":[{"name":"B"}],"duration":140000}},
+        {"resourceType":"track","track":{"name":"Demo Song(Live)","id":"15","artists":[{"name":"B"}],"duration":123000,"album":{"name":"Other"}}},
+        {"resourceType":"track","track":{"name":"Demo\u00a0Song(Live)","id":16,"artists":[{"name":"A"},{"name":"B"}],"duration":123400,"album":{"name":"Live"}}}
+    ]}
+    """#
+    try Data(queue.utf8).write(to:path)
+    precondition(track.queuedNetEaseID(at:path)=="16")
+    let unrelated=Track(source:track.source,title:track.title,artist:"Someone else",duration:123)
+    precondition(unrelated.queuedNetEaseID(at:path)==nil)
+    try Data("{".utf8).write(to:path)
+    precondition(track.queuedNetEaseID(at:path)==nil)
+    let lines=try LyricFeed.parseNetEase(["code":200,"lrc":["lyric":"[00:05.20]First"]])
+    precondition(lines.count==1 && lines.first?.start==5.2)
+    do { _=try LyricFeed.parseNetEase(["code":200,"nolyric":true]); preconditionFailure() }
+    catch LyricFeed.LookupError.instrumental {}
+    do {
+        _=try LyricFeed.parseNetEase(["code":200,"lrc":["lyric":"[00:00]作曲：示例\n[00:05]纯音乐，请欣赏"]])
+        preconditionFailure()
+    } catch LyricFeed.LookupError.instrumental {}
+    let flag:[String:Any]=["trackName":track.title,"artistName":track.artist,
+                           "duration":123.0,"instrumental":true,"syncedLyrics":NSNull()]
+    do { _=try LyricFeed.parseLRCLIB([flag],for:track); preconditionFailure() }
+    catch LyricFeed.LookupError.instrumental {}
+    var empty=flag
+    empty["instrumental"]=false
+    let missing=try LyricFeed.parseLRCLIB([empty],for:track)
+    let wrongArtist=try LyricFeed.parseLRCLIB([flag],for:unrelated)
+    precondition(missing.isEmpty && wrongArtist.isEmpty)
+    empty["syncedLyrics"]="[00:01.00]First"
+    let timed=try LyricFeed.parseLRCLIB([flag,empty],for:track)
+    precondition(timed.count==1 && timed[0].text=="First")
+    precondition(!LyricFeed.Status.instrumental.canRetry && LyricFeed.Status.failed.canRetry)
+    precondition(LyricFeed.Status.instrumental.label(title:"Demo",compact:true)=="♪ 纯音乐")
+    do { _=try LyricFeed.parseNetEase(["code":429]); preconditionFailure() }
+    catch is URLError {}
+}
+
+private func checkLyricSources() throws {
+    func check(_ name:String,_ ok:Bool) {precondition(ok,"Lyric regression: "+name)}
+    let track=Track(source:"com.netease.163music",title:"Demo（Live）",artist:"A/B",duration:123,album:"Original")
+    let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+    defer {try? FileManager.default.removeItem(at:folder)}
+    let dbPath=folder.appendingPathComponent("library.sqlite")
+    let path=folder.appendingPathComponent("playingList")
+    var db:OpaquePointer?
+    precondition(sqlite3_open(dbPath.path,&db)==SQLITE_OK)
+    let query = #"""
+    CREATE TABLE historyTracks(jsonStr TEXT);
+    INSERT INTO historyTracks VALUES('{"name":"Demo (Live)","id":8,"duration":123000,"artists":[{"name":"A/B"}],"album":{"name":"Original"}}');
+    """#
+    precondition(sqlite3_exec(db,query,nil,nil,nil)==SQLITE_OK)
+    sqlite3_close(db)
+    check("SQLite canonical title",track.localNetEaseID(at:dbPath.path)=="8")
+    let other = #"{"list":[{"resourceType":"track","track":{"name":"Demo(Live)","id":9,"duration":123000,"artists":[{"name":"A/B"}],"album":{"name":"Other"}}}]}"#
+    try Data(other.utf8).write(to:path)
+    check("Queue conflicting album",track.queuedNetEaseID(at:path)==nil)
+    let fm = #"{"currentIndex":0,"queue":[{"name":"Demo(Live)","id":"10","duration":123000,"artists":[{"name":"A/B"}],"album":{"name":"Original"}}]}"#
+    let radio=folder.appendingPathComponent("fmPlay")
+    try Data(fm.utf8).write(to:radio)
+    check("FM",track.activeNetEaseID(in:folder)=="10")
+    try Data(other.replacingOccurrences(of:"Other",with:"Original").utf8).write(to:path)
+    try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:1)],ofItemAtPath:path.path)
+    check("FM newer",track.activeNetEaseID(in:folder)=="10")
+    for stale in [fm.replacingOccurrences(of:"Demo",with:"Other"),fm.replacingOccurrences(of:"Index\":0",with:"Index\":-1")] {
+        try Data(stale.utf8).write(to:radio)
+        check("Stale FM",track.activeNetEaseID(in:folder)=="9")
+    }
+    do {
+        _=try LyricFeed.parseNetEase(["pureMusic":true])
+        check("pureMusic",false)
+    } catch LyricFeed.LookupError.instrumental {check("pureMusic",true)}
+    func parse(_ value:String,_ flag:Bool=false)->[String]? {
+        (try? LyricFeed.parseNetEase(["nolyric":flag,"lrc":["lyric":value]]))?.map{$0.text}
+    }
+    check("credits only",parse("[00:00]作词：测试\n[00:01]作曲 : 测试")==[])
+    check("placeholder",parse("[00:00]暂无歌词")==[])
+    check("nolyric vs timed",parse("[00:02]Alpha",true)==["Alpha"])
+    check("instrumental notice and credits",parse("[00:00]纯音乐，请欣赏\n[00:01]作曲：测试")==nil)
+    check("enhanced words",parse("[00:02]<00:02.2>A<00:03>B")==["AB"])
+    check("inline words",parse("[00:02]A[00:03]B[00:04]")==["AB"])
+    check("repeat tags",parse("[00:02][00:05]A")==["A","A"])
+    check("explicit break",TimedLyrics.current(TimedLyrics.parse("[00:02]A\n[00:03]\n[00:09]B"),at:5)==nil)
+    func item(_ album:String,_ duration:Double,_ text:String,_ artist:String="A/B")->[String:Any] {
+        ["trackName":track.title,"artistName":artist,"albumName":album,"duration":duration,"syncedLyrics":text,"instrumental":text.isEmpty]
+    }
+    func pick(_ items:[[String:Any]])->String {
+        do {return try LyricFeed.parseLRCLIB(items,for:track).first?.text ?? "none"}
+        catch LyricFeed.LookupError.instrumental {return "instrumental"}
+        catch {preconditionFailure("Unexpected LRCLIB error") }
+    }
+    let correct=item("Original",123.5,"[00:01]ok")
+    check("LRCLIB album",pick([item("Other",123,"[00:01]wrong"),correct])=="ok")
+    check("LRCLIB artist",pick([item("Original",123,"[00:01]wrong","A/C"),correct])=="ok")
+    check("LRCLIB duration",pick([item("Original",125,"[00:01]wrong"),correct])=="ok")
+    check("LRCLIB false instrumental",pick([item("Other",123,"")])=="none")
+    check("LRCLIB credits",pick([item("Original",123,"[00:01]编曲：测试"),correct])=="ok")
+    check("BOM and CRLF",parse("\u{feff}[00:1.2]A\r\n[00:02]B")==["A","B"])
+    check("Only silence",parse("[00:00]\n[00:02]")==[])
+    check("Same-time break",TimedLyrics.current(TimedLyrics.parse("[00:02]A\n[00:02]"),at:2)?.text=="A")
+    check("Keep real lyrics",parse("[00:01]Alpha\n[00:02]纯音乐，请欣赏")==["Alpha"])
+    check("Keep credits with body",parse("[00:00]作曲：示例\n[00:01]Alpha")==["作曲：示例","Alpha"])
+    let plus=Track(source:"com.apple.Music",title:"A+B",artist:"C+D",duration:120)
+    let url=LyricFeed.lrclibURL(plus)!.absoluteString
+    check("Literal plus",url.contains("A%2BB") && url.contains("C%2BD"))
+
+    // Synthetic source only. No preferences, remote requests or actual music.
+    let feed=LyricFeed { _ in [LyricLine(start:0,text:"remote")] }
+    feed.update(plus,allowExternal:true)
+    waitFor {feed.status == .ready && feed.lines.first?.text=="remote"}
+    feed.update(plus,allowExternal:false)
+    waitFor {feed.status == .disabled}
+    feed.update(nil,allowExternal:false)
+    feed.update(plus,allowExternal:false)
+    waitFor {feed.status == .disabled}
+    check("External cache revoked",feed.lines.isEmpty)
+    feed.update(plus,allowExternal:true)
+    feed.update(nil,allowExternal:false)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+    check("Cancelled result",feed.status == .ready && feed.lines.isEmpty)
+}
+
 func checks() throws {
+    try checkQueuedLyrics()
+    try checkLyricSources()
     checkSpectrum()
     let request = URLComponents(url:LyricFeed.netEaseURL("42")!,resolvingAgainstBaseURL:false)!
     precondition(request.queryItems?.contains(URLQueryItem(name:"lv",value:"-1")) == true)
@@ -349,7 +507,7 @@ func checks() throws {
     testFeed.update(next,allowExternal:false)
     precondition(testFeed.lines.isEmpty)
     testFeed.update(nil,allowExternal:false)
-    precondition(testFeed.lines.isEmpty && testFeed.status.isEmpty)
+    precondition(testFeed.lines.isEmpty && testFeed.status == .ready)
     precondition(first.fits(title:"one",artists:["Artist"],seconds:121))
     precondition(!first.fits(title:"One",artists:["Another"],seconds:120))
     precondition(!first.fits(title:"One",artists:["Artist"],seconds:280))

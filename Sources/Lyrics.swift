@@ -51,7 +51,8 @@ struct LyricLine: Equatable {
 }
 
 enum TimedLyrics {
-    static let timeTag = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#)
+    static let timeTag = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]"#)
+    static let wordTag = try! NSRegularExpression(pattern:#"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>"#)
     static let offsetTag = try! NSRegularExpression(pattern:#"(?i)\[offset:\s*([-+]?\d+)\]"#)
     static func parse(_ raw:String) -> [LyricLine] {
         guard raw.utf8.count < 1_000_000 else { return [] }
@@ -61,12 +62,25 @@ enum TimedLyrics {
             offset=(Double(ns.substring(with:tag.range(at:1))) ?? 0)/1000
         }
         for row in raw.split(whereSeparator: {$0.isNewline}) {
-            let value=String(row), s=value as NSString
-            let matches=timeTag.matches(in:value,range:NSRange(location:0,length:s.length))
-            guard let last=matches.last else {continue}
-            let line=s.substring(from:NSMaxRange(last.range)).trimmingCharacters(in:.whitespaces)
-            if line.isEmpty || line.count > 400 {continue}
-            for tag in matches {
+            let value=String(row).trimmingCharacters(in:.whitespaces.union(CharacterSet(charactersIn:"\u{FEFF}\u{200B}")))
+            let range=NSRange(value.startIndex...,in:value)
+            let matches=timeTag.matches(in:value,range:range)
+            guard let first=matches.first, first.range.location==0 else {continue}
+            let s=value as NSString
+            // Adjacent opening tags repeat a line. Tags after the first word
+            // are word timings and must not replace the text before them.
+            var prefixEnd=NSMaxRange(first.range), repeats=1
+            for tag in matches.dropFirst() {
+                let gap=NSRange(location:prefixEnd,length:tag.range.location-prefixEnd)
+                guard s.substring(with:gap).allSatisfy({$0.isWhitespace}) else {break}
+                prefixEnd=NSMaxRange(tag.range)
+                repeats+=1
+            }
+            let body=timeTag.stringByReplacingMatches(in:value,range:range,withTemplate:"")
+            let line=wordTag.stringByReplacingMatches(in:body,range:NSRange(body.startIndex...,in:body),withTemplate:"")
+                .trimmingCharacters(in:.whitespaces)
+            guard line.count<=400, repeats<=128 else {continue}
+            for tag in matches.prefix(repeats) {
                 guard let minute=Int(s.substring(with:tag.range(at:1))),
                       let second=Int(s.substring(with:tag.range(at:2))),second<60 else {continue}
                 let f=tag.range(at:3)
@@ -74,7 +88,12 @@ enum TimedLyrics {
                 result.append(.init(start:max(0,Double(minute*60+second)+fraction-offset),text:line))
             }
         }
-        return result.sorted{$0.start<$1.start}
+        // Empty timestamps explicitly end a line during a rest. A real line
+        // at the same time wins, including after clamping a positive offset.
+        guard result.contains(where:{!$0.text.isEmpty}) else {return []}
+        return result.sorted {
+            $0.start == $1.start ? $0.text.isEmpty && !$1.text.isEmpty : $0.start < $1.start
+        }
     }
     static func current(_ lines:[LyricLine], at seconds:TimeInterval) -> LyricLine? {
         index(lines,at:seconds).map {lines[$0]}
@@ -85,7 +104,7 @@ enum TimedLyrics {
             let mid=(lo+hi)/2
             if lines[mid].start <= seconds { lo=mid+1 } else { hi=mid }
         }
-        return lo==0 ? nil : lo-1
+        return lo==0 || lines[lo-1].text.isEmpty ? nil : lo-1
     }
 }
 
@@ -94,44 +113,143 @@ struct Track:Hashable {
     let title:String
     let artist:String
     let duration:Int
+    var album:String = ""
     var netease:Bool { source == "com.netease.163music" }
-    func fits(title other:String, artists:[String], seconds:Double) -> Bool {
-        guard title.caseInsensitiveCompare(other) == .orderedSame,
-              seconds.isFinite, duration>0, abs(seconds-Double(duration))<3 else {return false}
-        return artists.contains { !$0.isEmpty && (artist.localizedCaseInsensitiveContains($0) || (!artist.isEmpty && $0.localizedCaseInsensitiveContains(artist))) }
+
+    // Preserve version markers like Live / Remix while tolerating variations in
+    // spaces, case and full-width punctuation between Now Playing and the client.
+    static func canonical(_ text:String) -> String {
+        text.folding(options:[.caseInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+            .filter { !$0.isWhitespace && $0 != "\u{200B}" }
+    }
+    private static func artistNames(_ value:String) -> Set<String> {
+        let separators=CharacterSet(charactersIn:"/、,，&;；")
+        return Set(value.components(separatedBy:separators).map(canonical)).subtracting([""])
     }
 
-    // Match only the current title. Never enumerate the listening history or read account settings.
+    func fits(title other:String, artists:[String], seconds:Double) -> Bool {
+        score(title:other,artists:artists,seconds:seconds,album:"") != nil
+    }
+
+    // Use the same ordering for queue, library and fallback search results.
+    // Missing metadata is common. Reject explicit conflicts, tolerate subsets.
+    fileprivate func score(title other:String, artists:[String], seconds:Double, album record:String) -> Double? {
+        guard !title.isEmpty, Self.canonical(title)==Self.canonical(other),
+              seconds.isFinite, seconds>0, duration>0, abs(seconds-Double(duration))<3 else {return nil}
+        let names=Self.artistNames(artist)
+        let candidate=artists.reduce(into:Set<String>()) { $0.formUnion(Self.artistNames($1)) }
+        guard !names.isEmpty, !candidate.isEmpty,
+              names.isSubset(of:candidate) || candidate.isSubset(of:names) else {return nil}
+        let known = !album.isEmpty && !record.isEmpty
+        guard !known || Self.canonical(album)==Self.canonical(record) else {return nil}
+        return (known ? 8.0 : 0) + (names==candidate ? 4.0 : 0) - abs(seconds-Double(duration))
+    }
+
+    private func match(_ obj:[String:Any]) -> (id:String,score:Double)? {
+        guard let name=obj["name"] as? String,
+              let artists=obj["artists"] as? [[String:Any]], let ms=obj["duration"] as? Double,
+              let score=score(title:name,artists:artists.compactMap{$0["name"] as? String},seconds:ms/1000,
+                              album:(obj["album"] as? [String:Any])?["name"] as? String ?? ""),
+              let id=obj["id"] as? String ?? (obj["id"] as? NSNumber)?.stringValue,
+              let n=Int64(id), n>0 else {return nil}
+        return (String(n),score)
+    }
+
+    // Some streamed tracks only exist in the active queue. Match locally and
+    // discard the queue immediately. No other entry is requested or cached.
+    func queuedNetEaseID(at url:URL) -> String? {
+        guard netease, !artist.isEmpty, duration>0,
+              let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size<=8_000_000,
+              let data=try? Data(contentsOf:url), data.count<=8_000_000,
+              let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {return nil}
+        // Private FM keeps the current song directly in queue[currentIndex].
+        // Never guess another FM entry if the pointer is stale or malformed.
+        if let queue=root["queue"] as? [Any] {
+            guard let index=root["currentIndex"] as? Int, queue.indices.contains(index),
+                  let current=queue[index] as? [String:Any] else {return nil}
+            return match(current)?.id
+        }
+        guard let entries=root["list"] as? [Any] else {return nil}
+        var best:(id:String,score:Double)?
+        for case let entry as [String:Any] in entries {
+            guard entry["resourceType"] as? String == "track",
+                  let track=entry["track"] as? [String:Any], let candidate=match(track) else {continue}
+            if candidate.score > (best?.score ?? -.infinity) {best=candidate}
+        }
+        return best?.id
+    }
+
+    func activeNetEaseID(in folder:URL) -> String? {
+        let recent=["playingList","fmPlay"].compactMap { name -> (URL,Date)? in
+            let url=folder.appendingPathComponent(name)
+            guard let date=try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate else {return nil}
+            return (url,date)
+        }.sorted { $0.1>$1.1 }
+        for (url,_) in recent {
+            if let id=queuedNetEaseID(at:url) {return id}
+        }
+        return nil
+    }
+
     func localNetEaseID(at path:String?=nil) -> String? {
-        guard netease, !artist.isEmpty else {return nil}
-        let url=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage/sqlite_storage.sqlite3")
+        guard netease, !artist.isEmpty, duration>0 else {return nil}
+        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage")
+        if path == nil, let id=activeNetEaseID(in:root.appendingPathComponent("file_storage/webdata/file")) {return id}
+        let url=root.appendingPathComponent("sqlite_storage.sqlite3")
         var db:OpaquePointer?
         defer { sqlite3_close(db) }
         guard sqlite3_open_v2(path ?? url.path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nil)==SQLITE_OK else {return nil}
         sqlite3_busy_timeout(db,80)
+        // NOCASE ignores only ASCII case. Match the queue's title rules
+        // before selecting any JSON records from this read-only connection.
+        guard sqlite3_create_collation(db,"NEST_TITLE",SQLITE_UTF8,nil,{ _,n1,p1,n2,p2 in
+            let a=Track.canonical(String(decoding:UnsafeRawBufferPointer(start:p1,count:Int(n1)),as:UTF8.self))
+            let b=Track.canonical(String(decoding:UnsafeRawBufferPointer(start:p2,count:Int(n2)),as:UTF8.self))
+            return a==b ? 0 : (a<b ? -1 : 1)
+        })==SQLITE_OK else {return nil}
+        var best:(id:String,score:Double)?
         for table in ["historyTracks","dbTrack"] {
             var q:OpaquePointer?
             defer { sqlite3_finalize(q) }
-            let sql="SELECT jsonStr FROM \(table) WHERE json_valid(jsonStr) AND json_extract(jsonStr,'$.name')=? COLLATE NOCASE LIMIT 12"
+            let sql="SELECT jsonStr FROM \(table) WHERE json_valid(jsonStr) AND json_extract(jsonStr,'$.name')=? COLLATE NEST_TITLE"
             guard sqlite3_prepare_v2(db,sql,-1,&q,nil)==SQLITE_OK else {continue}
-            guard sqlite3_bind_text(q,1,title,-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))==SQLITE_OK else {continue}
+            guard sqlite3_bind_text(q,1,title.trimmingCharacters(in:.whitespacesAndNewlines),-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))==SQLITE_OK else {continue}
             while sqlite3_step(q)==SQLITE_ROW {
                 guard let raw=sqlite3_column_text(q,0),
                       let obj=try? JSONSerialization.jsonObject(with:Data(String(cString:raw).utf8)) as? [String:Any],
-                      let name=obj["name"] as? String, let artists=obj["artists"] as? [[String:Any]],
-                      let ms=obj["duration"] as? Double, fits(title:name,artists:artists.compactMap{$0["name"] as? String},seconds:ms/1000) else {continue}
-                let id=obj["id"] as? String ?? (obj["id"] as? NSNumber)?.stringValue
-                if let id, let n=Int64(id), n>0 {return String(n)}
+                      let candidate=match(obj) else {continue}
+                if candidate.score > (best?.score ?? -.infinity) {best=candidate}
             }
         }
-        return nil
+        return best?.id
     }
 }
 
 final class LyricFeed:ObservableObject {
     @Published private(set) var lines=[LyricLine]()
-    @Published private(set) var status=""
+    enum Status:String {
+        case ready=""
+        case loading="正在匹配歌词…"
+        case instrumental="♪ 纯音乐，请欣赏"
+        case unmatched="未匹配到网易云歌曲 · 点此重试"
+        case failed="歌词获取失败 · 点此重试"
+        case disabled="可在音乐设置中开启 LRCLIB"
+        case unsynced="暂无带时间轴的歌词 · 点此重试"
+
+        var canRetry:Bool { self == .unmatched || self == .failed || self == .unsynced }
+        func label(title:String, compact:Bool) -> String {
+            if self == .instrumental && compact {return "♪ 纯音乐"}
+            return self == .ready || compact ? title : rawValue
+        }
+    }
+    @Published private(set) var status:Status = .ready
     private var current:Track?
+    private var externalEnabled=false
+    private let externalLookup:(Track) async throws -> [LyricLine]
+
+    init(externalLookup:@escaping (Track) async throws -> [LyricLine] = LyricFeed.lrclib) {
+        self.externalLookup=externalLookup
+    }
     private var job:Task<Void,Never>?
     private var serial=UUID()
     private var cache=[Track:[LyricLine]]()
@@ -139,47 +257,109 @@ final class LyricFeed:ObservableObject {
 
     private static func request(_ url:URL) async throws -> Any {
         try Task.checkCancellation()
-        var r=URLRequest(url:url,timeoutInterval:8)
-        r.setValue("NestIsland/0.2.7 (macOS)",forHTTPHeaderField:"User-Agent")
+        var r=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
+        r.setValue("NestIsland/0.2.11 (macOS)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await session.data(for:r)
         guard (response as? HTTPURLResponse)?.statusCode==200,data.count<4_000_000 else {throw URLError(.badServerResponse)}
         return try JSONSerialization.jsonObject(with:data)
     }
-    static func netEaseURL(_ id:String) -> URL? {
+    static func netEaseURL(_ id:String, alternate:Bool=false) -> URL? {
         guard let number=Int64(id), number>0 else {return nil}
         // A matching lyric version can return an empty body. We need the full LRC.
-        return URL(string:"https://music.163.com/api/song/lyric?id=\(number)&lv=-1&kv=-1&tv=-1")
+        let endpoint=alternate ? "lyric/v1" : "lyric"
+        return URL(string:"https://music.163.com/api/song/\(endpoint)?id=\(number)&lv=-1&kv=-1&tv=-1")
+    }
+    enum LookupError:Error { case instrumental }
+    private static let credit = try! NSRegularExpression(
+        pattern:#"^(?:(?:作词|作曲|作詞|词曲|詞曲|编曲|編曲|制作人|混音|录音|母带|演唱|出品|词|詞|曲|OP|SP|lyrics(?: by)?|composed by|arranged by|produced by)\s*[/、&]?\s*){1,4}[:：]"#,
+        options:.caseInsensitive)
+
+    // Classify the entire response. A credit or a placeholder by itself must
+    // never prevent fallback to another timed source.
+    private static func content(_ raw:String, instrumental:Bool) throws -> [LyricLine] {
+        let lines=TimedLyrics.parse(raw)
+        var notice=instrumental, hasBody=false
+        var usable=[LyricLine]()
+        for line in lines {
+            let text=line.text
+            if text.isEmpty {usable.append(line);continue}
+            let marker=text.lowercased().filter { $0.isLetter || $0.isNumber }
+            if ["纯音乐请欣赏","純音樂請欣賞","纯音乐敬请欣赏","instrumental"].contains(marker) {
+                notice=true
+                continue
+            }
+            if ["暂无歌词","暫無歌詞","暂无同步歌词","暂时没有歌词","nolyrics","nolyricsavailable"].contains(marker) {continue}
+            if credit.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)) == nil {hasBody=true}
+            usable.append(line)
+        }
+        if hasBody {return usable}
+        if notice {throw LookupError.instrumental}
+        return []
+    }
+
+    static func parseNetEase(_ response:[String:Any]) throws -> [LyricLine] {
+        if let code=response["code"] as? Int, code != 200 {throw URLError(.badServerResponse)}
+        let text=(response["lrc"] as? [String:Any])?["lyric"] as? String ?? ""
+        let flag=response["nolyric"] as? Bool == true || response["pureMusic"] as? Bool == true
+        return try content(text,instrumental:flag)
     }
     static func netEase(_ id:String) async throws -> [LyricLine] {
-        guard let url=netEaseURL(id) else {return []}
-        let response=try await request(url) as? [String:Any]
-        guard let obj=response?["lrc"] as? [String:Any],let text=obj["lyric"] as? String else {return []}
-        return TimedLyrics.parse(text)
-    }
-    private static func lrclib(_ track:Track) async throws -> [LyricLine] {
-        guard !track.artist.isEmpty, var parts=URLComponents(string:"https://lrclib.net/api/search") else {return []}
-        parts.queryItems=[URLQueryItem(name:"track_name",value:track.title),URLQueryItem(name:"artist_name",value:track.artist)]
-        guard let url=parts.url,let list=try await request(url) as? [[String:Any]] else {return []}
-        for entry in list {
-            guard let name=entry["trackName"] as? String,let artist=entry["artistName"] as? String,
-                  let duration=entry["duration"] as? Double,track.fits(title:name,artists:[artist],seconds:duration),
-                  let text=entry["syncedLyrics"] as? String else {continue}
-            let lines=TimedLyrics.parse(text)
-            if !lines.isEmpty {return lines}
+        for alternate in [false,true] {
+            guard let url=netEaseURL(id,alternate:alternate) else {return []}
+            guard let response=try await request(url) as? [String:Any] else {throw URLError(.cannotParseResponse)}
+            let lines=try parseNetEase(response)
+            if !lines.isEmpty || response["uncollected"] as? Bool == true {return lines}
         }
         return []
     }
+    static func lrclibURL(_ track:Track) -> URL? {
+        guard !track.artist.isEmpty, !track.title.isEmpty, track.duration>0,
+              var parts=URLComponents(string:"https://lrclib.net/api/search") else {return nil}
+        parts.queryItems=[URLQueryItem(name:"track_name",value:track.title),URLQueryItem(name:"artist_name",value:track.artist)]
+        // Form-style query decoders treat a literal plus as a space.
+        parts.percentEncodedQuery=parts.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
+        return parts.url
+    }
+    private static func lrclib(_ track:Track) async throws -> [LyricLine] {
+        guard let url=lrclibURL(track) else {return []}
+        guard let list=try await request(url) as? [[String:Any]] else {throw URLError(.cannotParseResponse)}
+        return try parseLRCLIB(list,for:track)
+    }
+    static func parseLRCLIB(_ entries:[[String:Any]],for track:Track) throws -> [LyricLine] {
+        var candidates=[(score:Double,entry:[String:Any])]()
+        for entry in entries {
+            guard let name=entry["trackName"] as? String, let artist=entry["artistName"] as? String,
+                  let duration=entry["duration"] as? Double,
+                  let score=track.score(title:name,artists:[artist],seconds:duration,album:entry["albumName"] as? String ?? "") else {continue}
+            candidates.append((score,entry))
+        }
+        var instrumental=false
+        for (_,entry) in candidates.sorted(by:{$0.score>$1.score}) {
+            do {
+                let lines=try content(entry["syncedLyrics"] as? String ?? "",instrumental:entry["instrumental"] as? Bool == true)
+                if !lines.isEmpty {return lines}
+            } catch LookupError.instrumental {instrumental=true}
+        }
+        if instrumental {throw LookupError.instrumental}
+        return []
+    }
     func update(_ track:Track?, allowExternal:Bool, retry:Bool=false) {
-        guard retry || track != current else {return}
+        guard retry || track != current || allowExternal != externalEnabled else {return}
+        if allowExternal != externalEnabled {
+            cache.removeAll()
+            externalEnabled=allowExternal
+        }
         current=track; job?.cancel(); serial=UUID()
         let ticket=serial
-        lines=[]; status=""
+        lines=[]; status = .ready
         guard let track else {return}
+        if retry {cache.removeValue(forKey:track)}
         if let hit=cache[track] {lines=hit;return}
-        status="正在匹配歌词…"
-        job=Task { [weak self] in
+        status = .loading
+        job=Task { [weak self, externalLookup] in
             var result=[LyricLine]()
             var failed=false
+            var instrumental=false
             var matched=track.localNetEaseID()
             // The playback event may arrive before the client commits the track.
             if matched == nil && track.netease && !track.artist.isEmpty && track.duration>0 {
@@ -187,24 +367,32 @@ final class LyricFeed:ObservableObject {
                 matched=track.localNetEaseID()
             }
             if let id=matched {
-                do {result=try await Self.netEase(id)} catch {failed=true}
+                do {result=try await Self.netEase(id)}
+                catch LookupError.instrumental {instrumental=true}
+                catch {failed=true}
             }
-            if result.isEmpty && allowExternal && !Task.isCancelled {
-                do {result=try await Self.lrclib(track)} catch {failed=true}
+            if result.isEmpty && !instrumental && allowExternal && !Task.isCancelled {
+                do {result=try await externalLookup(track)}
+                catch LookupError.instrumental {instrumental=true}
+                catch {failed=true}
             }
             guard !Task.isCancelled else {return}
-            await MainActor.run { [weak self, result, failed] in
+            let reason:Status
+            if instrumental { reason = .instrumental }
+            else if track.netease && matched==nil { reason = .unmatched }
+            else if failed { reason = .failed }
+            else if !allowExternal && !track.netease { reason = .disabled }
+            else { reason = .unsynced }
+            await MainActor.run { [weak self, result] in
                 guard let self,self.serial==ticket else {return}
                 self.lines=result
                 if !result.isEmpty {
                     if self.cache.count>=24 { self.cache.removeAll(keepingCapacity:true) }
                     self.cache[track]=result
-                    self.status=""
-                } else if failed { self.status="歌词获取失败 · 点此重试" }
-                else if !allowExternal { self.status="无匹配歌词 · 菜单可开启 LRCLIB" }
-                else { self.status="暂无同步歌词 · 点此重试" }
+                    self.status = .ready
+                } else { self.status=reason }
             }
         }
     }
-    func preview(_ rows:[LyricLine]) { lines=rows;status="" }
+    func preview(_ rows:[LyricLine]) { lines=rows;status = .ready }
 }

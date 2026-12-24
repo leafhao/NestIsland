@@ -143,7 +143,7 @@ struct Island:View {
     var compactBar:some View {
         HStack(spacing:0) {
             HStack(spacing:6) {
-                if player.song != nil {
+                if player.showsMusic {
                     cover(22).overlay(alignment:.bottomTrailing) {
                         if state.wings.caption && !shelf.items.isEmpty { shelfBadge }
                     }
@@ -183,6 +183,10 @@ struct Island:View {
     }
     @ViewBuilder func cover(_ size:CGFloat) -> some View {
         if let image = player.song?.cover { Image(nsImage:image).resizable().scaledToFill().frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.21)) }
+        else if player.song == nil, let icon=player.netEaseClient?.icon {
+            Image(nsImage:icon).resizable().scaledToFit().frame(width:size,height:size)
+                .accessibilityLabel("网易云音乐 · 等待播放")
+        }
         else { Image(systemName:"music.note").foregroundStyle(lilac).frame(width:size,height:size).background(lilac.opacity(0.16),in:RoundedRectangle(cornerRadius:size*0.21)) }
     }
     func switchKnob(_ on:Bool) -> some View {

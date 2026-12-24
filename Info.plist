@@ -7,8 +7,8 @@
 <key>CFBundleIconFile</key><string>NestIsland.icns</string>
 <key>CFBundleExecutable</key><string>NestIsland</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.2.7</string>
+<key>CFBundleVersion</key><string>15</string>
+<key>CFBundleShortVersionString</key><string>0.2.11</string>
 <key>NSAudioCaptureUsageDescription</key><string>启用实时频谱后，NestIsland 仅在本机分析当前音乐播放器的频谱，不保存或上传音频。</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>

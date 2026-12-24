@@ -66,7 +66,7 @@ struct LyricStrip:View {
             let label=index.map { i in
                 let end=i+1<lines.count ? lines[i+1].start : song.duration
                 return compact ? lines[i].page(at:position,until:end) : lines[i].text
-            } ?? (feed.status.isEmpty || compact ? song.title : feed.status)
+            } ?? feed.status.label(title:song.title,compact:compact)
             Text(verbatim:label)
                 .font(.system(size:compact ? LyricLine.pointSize:14,weight:.medium))
                 .foregroundStyle(index == nil && !compact ? Color.white.opacity(0.7) : mint)
@@ -76,7 +76,7 @@ struct LyricStrip:View {
                 .animation(reduce ? nil : .easeOut(duration:0.16),value:label)
                 .help(label)
         }.contentShape(Rectangle()).onTapGesture {
-            if !compact && feed.lines.isEmpty {retry()}
+            if !compact && feed.status.canRetry {retry()}
         }
     }
 }
@@ -134,11 +134,14 @@ extension Island {
             HStack(spacing:12) {
                 cover(52)
                 VStack(alignment:.leading,spacing:5) {
-                    Text(verbatim:player.song?.title ?? (player.enabled ? "等待播放" : "音乐展示已关闭"))
+                    let waiting=player.song == nil && player.netEaseClient != nil
+                    let idleTitle=waiting ? "网易云音乐" : (player.enabled ? "等待播放" : "音乐展示已关闭")
+                    Text(verbatim:player.song?.title ?? idleTitle)
                         .font(.system(size:15,weight:.semibold)).lineLimit(1)
                         .help(player.song?.title ?? "")
                     let by=player.song.map { [$0.artist,Song.sources[$0.source] ?? ""].filter{!$0.isEmpty}.joined(separator:" · ") }
-                    Text(verbatim:!player.notice.isEmpty ? player.notice : by ?? (player.enabled ? "在网易云音乐或 QQ 音乐中播放歌曲" : "在菜单栏开启音乐展示"))
+                    let idleDetail=waiting ? "等待播放" : (player.enabled ? "在网易云音乐或 QQ 音乐中播放歌曲" : "在菜单栏开启音乐展示")
+                    Text(verbatim:!player.notice.isEmpty ? player.notice : by ?? idleDetail)
                         .font(.system(size:12)).foregroundStyle(.white.opacity(0.67)).lineLimit(1).help(by ?? "")
                     if let song=player.song { ProgressLine(song:song) }
                 }

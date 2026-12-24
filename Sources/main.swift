@@ -33,7 +33,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     let panel = NotchPanel(contentRect:.init(x:0,y:0,width:300,height:32),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.7"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.11"
     let route=SettingsRoute()
     let draft=Draft()
     var status:NSStatusItem!
@@ -88,7 +88,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         sink = shelf.$items.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.organizer.changed(); self?.updateWings() }
         }
-        songSink=player.$song.map { $0 != nil }.removeDuplicates().sink { [weak self] _ in
+        songSink=player.$song.map { $0 != nil }.removeDuplicates()
+            .combineLatest(player.$netEaseClient.map { $0 != nil }.removeDuplicates())
+            .sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateWings() }
         }
         NotificationCenter.default.addObserver(self,selector:#selector(reposition),name:NSApplication.didChangeScreenParametersNotification,object:nil)
@@ -289,7 +291,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
     func updateWings() {
         let wings=Wings(percentage:meter.percentage, indicator:meter.runner && !state.reduce,
-                        music:player.song != nil, shelf:!shelf.items.isEmpty,mode:player.mode)
+                        music:player.showsMusic, shelf:!shelf.items.isEmpty,mode:player.compactMode)
         guard wings != state.wings else { return }
         state.wings=wings
         if panel.isVisible && !state.expanded {
