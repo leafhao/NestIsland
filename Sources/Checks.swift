@@ -137,6 +137,43 @@ extension App {
             updateWings()
             try? await Task.sleep(for:.milliseconds(200))
             snap(panel,"percent-off")
+            collapse()
+            try? await Task.sleep(for:.milliseconds(400))
+            state.podsEnabled=true
+            let demo=PodsDevice(id:"airpodspro",name:"AirPods Pro",symbol:"airpodspro",left:84,right:77,box:62)
+            let reading=PodsReading([demo],output:demo.name)
+            let connected=PodsNotice(event:.connected,device:demo,output:demo.name)
+            receivePods(reading,event:connected)
+            try? await Task.sleep(for:.milliseconds(490))
+            precondition(state.banner != nil && panel.frame==noticeFrame && !state.expanded)
+            snap(panel,"pods-connected")
+            try? await Task.sleep(for:.milliseconds(2900))
+            precondition(state.banner==nil && panel.frame==compactFrame)
+            var low=demo
+            low.right=15
+            low.box=nil
+            showPods(PodsNotice(event:.low,device:low,output:low.name))
+            try? await Task.sleep(for:.milliseconds(490))
+            snap(panel,"pods-low")
+            state.openDevice()
+            try? await Task.sleep(for:.milliseconds(560))
+            precondition(state.expanded && state.showDevice && state.banner==nil && panel.frame==expandedFrame)
+            snap(panel,"pods-details")
+            state.showDevice=false
+            try? await Task.sleep(for:.milliseconds(150))
+            snap(panel,"pods-card")
+            receivePods(PodsReading([],output:"扬声器"),event:PodsNotice(event:.disconnected,device:demo,output:"扬声器"))
+            precondition(state.inlinePods?.event == .disconnected && state.banner==nil && state.pods?.device==nil)
+            collapse()
+            try? await Task.sleep(for:.milliseconds(400))
+            receivePods(reading,event:connected)
+            togglePods()
+            precondition(!state.podsEnabled && state.banner==nil && state.pods==nil)
+            togglePods()
+            expand()
+            try? await Task.sleep(for:.milliseconds(560))
+            print("AirPods banner, timeout, details, music card, inline notice and preference passed")
+
             shelf.add(Material(text:"原图、复现步骤、运行日志"))
             shelf.add(Material(text:"复现步骤：连接外屏，然后切换主屏。"))
             state.tray=true
@@ -171,6 +208,9 @@ extension App {
             try? await Task.sleep(for:.milliseconds(350))
             precondition(!route.loadedAPI && player.enabled)
             snap(w,"settings-music")
+            receivePods(reading,event:nil)
+            try? await Task.sleep(for:.milliseconds(280))
+            snap(w,"settings-pods")
             openAPISettings()
             precondition(preferences === w && route.page == .api && route.loadedAPI)
             try? await Task.sleep(for:.milliseconds(350))
@@ -542,7 +582,52 @@ private func checkLoginItem() {
     print("Login item registration, approval, external changes and failure handling passed")
 }
 
+private func checkPods() {
+    let report=Data(#"""
+    {"SPBluetoothDataType":[{"device_connected":[
+      {"Keyboard":{"device_batteryLevelMain":"9%"}},
+      {"Demo AirPods Pro":{"device_batteryLevelLeft":"63%","device_batteryLevelRight":"51%","device_batteryLevelCase":"0%"}},
+      {"Studio":{"device_productID":"0x200A","device_vendorID":"0x004C","device_batteryLevelMain":"32%"}}
+    ],"device_not_connected":[{"Old AirPods":{}}]}]}
+    """#.utf8)
+    let devices=PodsDevice.connected(report)!
+    precondition(devices.count==2 && devices[0].lowest==51 && devices[0].box==0 && devices[0].parts.count==3)
+    precondition(devices[1].symbol=="airpodsmax" && devices[1].lowest==32 && devices[1].parts.count==1)
+    precondition(PodsDevice.connected(Data("{}".utf8))==nil)
+    precondition(PodsDevice.level("255%")==nil && PodsDevice.level("-1%")==nil && PodsDevice.level("100%")==100)
+    precondition(PodsReading(devices,output:"Studio").device==devices[1])
+    let idle=PodsReading([],output:"Speakers")
+    var history=PodsHistory()
+    precondition(history.accept(idle)==nil)
+    var pair=devices[0]
+    func reading()->PodsReading { PodsReading([pair],output:"Demo AirPods Pro") }
+    precondition(reading().active && history.accept(reading())?.event == .connected)
+    precondition(history.accept(reading())==nil)
+    pair.box=nil
+    precondition(history.accept(reading())==nil && history.last?.device?.box==nil)
+    pair.left=20
+    precondition(history.accept(reading())==nil)
+    pair.left=19
+    precondition(history.accept(reading())?.event == .low && history.accept(reading())==nil)
+    pair.left=nil
+    precondition(history.accept(reading())==nil)
+    pair.left=18
+    precondition(history.accept(reading())==nil)
+    pair.left=26
+    precondition(history.accept(reading())==nil)
+    pair.left=12
+    precondition(history.accept(reading())?.event == .low)
+    let external=PodsReading([pair],output:"External Display")
+    precondition(!external.active && history.accept(external)?.event == .output)
+    precondition(history.accept(idle)?.event == .disconnected && history.accept(idle)==nil)
+    precondition(history.accept(PodsReading([],output:"Mac"))==nil)
+    var startup=PodsHistory()
+    precondition(startup.accept(reading())==nil)
+    print("AirPods parser, connection, routing, missing readings, low charge and quiet startup passed")
+}
+
 func checks() throws {
+    checkPods()
     checkLoginItem()
     try checkQueuedLyrics()
     try checkLyricSources()

@@ -141,8 +141,20 @@ extension Island {
                         .help(player.song?.title ?? "")
                     let by=player.song.map { [$0.artist,Song.sources[$0.source] ?? ""].filter{!$0.isEmpty}.joined(separator:" · ") }
                     let idleDetail=waiting ? "等待播放" : (player.enabled ? "在网易云音乐或 QQ 音乐中播放歌曲" : "在菜单栏开启音乐展示")
-                    Text(verbatim:!player.notice.isEmpty ? player.notice : by ?? idleDetail)
-                        .font(.system(size:12)).foregroundStyle(.white.opacity(0.67)).lineLimit(1).help(by ?? "")
+                    HStack(spacing:5) {
+                        let info=state.inlinePods.map { $0.event.rawValue + " · " + $0.title }
+                        let full=info ?? (!player.notice.isEmpty ? player.notice : by ?? idleDetail)
+                        ViewThatFits(in:.horizontal) {
+                            Text(verbatim:full).fixedSize()
+                            if info==nil && player.notice.isEmpty,let artist=player.song?.artist,!artist.isEmpty {
+                                Text(verbatim:artist)
+                            } else {Text(verbatim:full)}
+                        }.font(.system(size:12)).foregroundStyle(info==nil ? .white.opacity(0.67) : mint)
+                            .lineLimit(1).help(full)
+                        if let reading=state.pods,let device=reading.device {
+                            PodsBadge(device:device,active:reading.active,action:state.openDevice)
+                        }
+                    }
                     if let song=player.song { ProgressLine(song:song) }
                 }
                 Spacer(minLength:0)

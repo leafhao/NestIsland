@@ -76,7 +76,7 @@ struct PreferencesView:View {
             Group {
                 switch route.page {
                 case .island: DisplayOptions(app:app,meter:app.meter,state:app.state)
-                case .music: MusicOptions(app:app,player:app.player)
+                case .music: MusicOptions(app:app,player:app.player,state:app.state)
                 case .api: APISettings(d:app.draft,o:app.organizer,close:{ [weak app] in app?.preferences?.performClose(nil) })
                 }
             }.frame(width:APISettings.size.width,height:APISettings.size.height)
@@ -202,6 +202,7 @@ private struct DisplayOptions:View {
 private struct MusicOptions:View {
     unowned let app:App
     @ObservedObject var player:Player
+    @ObservedObject var state:IslandState
     var body:some View {
         VStack(alignment:.leading,spacing:20) {
             Text(SettingsPage.music.rawValue).font(.title2.bold())
@@ -221,8 +222,15 @@ private struct MusicOptions:View {
                 Divider()
                 SettingSwitch("允许 LRCLIB 补充歌词","未匹配到网易云歌词或使用其他播放器时，将歌名和歌手发送给 LRCLIB 查询。",player.external,change:app.toggleExternal)
             }
+            VStack(alignment:.leading,spacing:10) {
+                SettingSwitch("AirPods 动态提醒","连接、断开、切换输出或耳机电量低于 20% 时提示。点音乐卡片中的耳机查看电量。",state.podsEnabled,change:app.togglePods)
+                if state.podsEnabled, let reading=state.pods, let device=reading.device {
+                    Button("预览连接提醒") {
+                        app.showPods(PodsNotice(event:.connected,device:device,output:reading.output))
+                    }.buttonStyle(.link).font(.callout)
+                }
+            }
             Spacer(minLength:0)
-            Text("显示和音乐设置即时生效。").font(.caption).foregroundStyle(.secondary)
         }.padding(24)
     }
     private var modeHint:String {

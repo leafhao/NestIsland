@@ -31,9 +31,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     let shelf = Shelf(), state = IslandState(), meter = Monitor(), player = Player()
     lazy var organizer = Organizer(shelf)
     let panel = NotchPanel(contentRect:.init(x:0,y:0,width:300,height:32),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+    let pods=PodsMonitor()
+    var noticeTimeout:DispatchWorkItem?
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.13"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.14"
     let route=SettingsRoute()
     lazy var loginItem = testing ? LoginItem(service:TestLoginService()) : LoginItem()
     let draft=Draft()
@@ -79,6 +81,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         panel.contentView = v
         v.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect,.enabledDuringMouseDrag],owner:panel,userInfo:nil))
         panel.pair = { [weak self] _ in self?.pointerMoved() }
+        pods.changed = { [weak self] reading,event in self?.receivePods(reading,event:event) }
+        state.openDevice = { [weak self] in self?.showPodsDetails() }
+        state.pane = { [weak self] name in
+            guard let self,!self.testing,let url=URL(string:"x-apple.systempreferences:"+name) else {return}
+            self.collapse()
+            NSWorkspace.shared.open(url)
+        }
         state.expand = { [weak self] in self?.expand() }
         state.openActivityMonitor = { [weak self] in self?.openActivityMonitor() }
         state.togglePercentage = { [weak self] in self?.percentage() }
@@ -142,6 +151,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         w.makeKeyAndOrderFront(nil)
     }
     func applicationWillTerminate(_ n:Notification) {
+        pods.stop(); noticeTimeout?.cancel()
         stopMotion(); draft.cancel(); organizer.cancel(); player.stop(); meter.stop(); key?.uninstall()
         try? FileManager.default.removeItem(at:organizer.temp)
     }
@@ -272,7 +282,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     @objc func sleepNow() { asleep=true; reposition() }
     @objc func reposition() {
         stopMotion()
-        panel.orderOut(nil); editor?.orderOut(nil); preferences?.orderOut(nil); route.reset(draft)
+        panel.orderOut(nil)
+        cancelPodsNotice()
+        state.showDevice=false
+        syncPods()
+        editor?.orderOut(nil); preferences?.orderOut(nil); route.reset(draft)
         state.expanded=false; state.targeting=false
         state.reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         menu()
@@ -298,7 +312,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
                         music:player.showsMusic, shelf:!shelf.items.isEmpty,mode:player.compactMode)
         guard wings != state.wings else { return }
         state.wings=wings
-        if panel.isVisible && !state.expanded {
+        if panel.isVisible && !state.expanded && state.banner==nil {
             resize(to:compactFrame,duration:0.18)
             pointerMoved(force:true)
         }
@@ -308,11 +322,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         cancelHover()
         wasInside=true; suppressed=false
         state.expanded=true
+        cancelPodsNotice()
         resize(to:expandedFrame,duration:state.hoverSpeed.opening,spring:true)
     }
     func collapse() {
         cancelHover()
         state.expanded=false
+        state.showDevice=false
+        cancelPodsNotice()
         suppressed=insideIsland()
         wasInside=suppressed
         resize(to:compactFrame,duration:state.hoverSpeed.closing)

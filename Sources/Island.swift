@@ -22,6 +22,13 @@ struct Wings: Equatable {
 
 final class IslandState: ObservableObject {
     @Published var expanded = false
+    @Published var podsEnabled = !UserDefaults.standard.bool(forKey:"disableAirPods")
+    @Published var pods:PodsReading?
+    @Published var showDevice=false
+    @Published var banner:PodsNotice?
+    @Published var inlinePods:PodsNotice?
+    var openDevice:()->Void = {}
+    var pane:(String)->Void = {_ in}
     @Published var hoverSpeed = HoverSpeed(rawValue:UserDefaults.standard.string(forKey:"hoverSpeed") ?? "") ?? .natural
     @Published var tray = false
     @Published var targeting = false
@@ -116,14 +123,18 @@ struct Island:View {
             let spread = min(1,max(0,(geometry.size.width-state.idleWidth)/max(1,state.openWidth-state.idleWidth)))
             let reveal = min(1,max(0,(progress-0.28)/0.69))
             ZStack(alignment:.top) {
-                if progress < 0.30 {
+                if let banner=state.banner {
+                    PodsBanner(notice:banner,cutHeight:state.cutHeight,width:state.cutWidth+216,action:state.openDevice)
+                        .frame(width:geometry.size.width,height:geometry.size.height,alignment:.top)
+                        .opacity(min(1,progress*7))
+                } else if progress < 0.30 {
                     compactBar
                         .offset(x:progress<0.015 ? 0 : shift*spread)
                         .opacity(min(1,max(0,(0.30-progress)/0.28)))
                         .allowsHitTesting(!state.expanded)
                 }
                 // Lay out the dashboard before its first visible frame, not mid-spring.
-                if state.expanded || reveal > 0 {
+                if state.banner==nil && (state.expanded || reveal > 0) {
                     expandedContent
                         .scaleEffect(0.90+0.10*reveal,anchor:.top)
                         .offset(x:-shift*(1-spread),y:-8*(1-reveal))
@@ -133,7 +144,7 @@ struct Island:View {
                 }
             }
             .frame(width:geometry.size.width,height:geometry.size.height,alignment:.top)
-            .background(progress>0 || !state.wings.empty ? Color.black : Color.clear)
+            .background(state.banner != nil || progress>0 || !state.wings.empty ? Color.black : Color.clear)
             .overlay(alignment:.bottom) {
                 if reveal>0 && progress<1 {
                     LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
@@ -163,7 +174,10 @@ struct Island:View {
                 if state.targeting {
                     VStack(spacing:8) { Image(systemName:"tray.and.arrow.down.fill").font(.title); Text("松开即可暂存") }
                         .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
-                } else if state.tray { tray } else { dashboard }
+                } else if state.tray { tray }
+                else if state.showDevice,let reading=state.pods,let device=reading.device {
+                    PodsDetails(device:device,reading:reading,back:{state.showDevice=false},settings:state.pane)
+                } else { dashboard }
             }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
             .frame(width:state.openWidth,height:state.sectionHeight)
         }.frame(width:state.openWidth,height:state.openHeight)
@@ -217,7 +231,7 @@ struct Island:View {
             .padding(.horizontal,3).frame(height:12).background(mint,in:Capsule()).offset(x:6,y:2)
     }
     func tab(_ name:String,_ tray:Bool) -> some View {
-        Button { state.tray=tray } label: {
+        Button { state.showDevice=false;state.tray=tray } label: {
             Text(name).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(state.tray==tray ? Color.white : Color.white.opacity(0.64))
                 .padding(.horizontal,7).frame(height:23)

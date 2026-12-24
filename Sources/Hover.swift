@@ -118,11 +118,12 @@ extension App {
 
     func insideIsland() -> Bool {
         // Use stable targets, so a moving edge cannot trigger its own exit.
-        HoverArea.contains(NSEvent.mouseLocation,frame:state.expanded ? expandedFrame : compactFrame,expanded:state.expanded)
+        HoverArea.contains(NSEvent.mouseLocation,frame:state.expanded ? expandedFrame : (state.banner==nil ? compactFrame : noticeFrame),expanded:state.expanded)
     }
 
     func pointerMoved(force: Bool = false) {
         guard !testing, panel.isVisible else { return }
+        if state.banner != nil {return}
         let inside=insideIsland()
         if !inside { suppressed=false }
         guard force || wasInside != inside else { return }
