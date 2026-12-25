@@ -24,7 +24,10 @@ final class IslandState: ObservableObject {
     @Published var expanded = false
     @Published var podsEnabled = !UserDefaults.standard.bool(forKey:"disableAirPods")
     @Published var pods:PodsReading?
-    @Published var showDevice=false
+    let outputs=OutputPicker()
+    @Published var showDevice=false {
+        didSet { if !showDevice && outputs.visible {outputs.close()} }
+    }
     @Published var banner:PodsNotice?
     @Published var inlinePods:PodsNotice?
     var openDevice:()->Void = {}
@@ -39,8 +42,13 @@ final class IslandState: ObservableObject {
     @Published var wings = Wings(percentage:true,indicator:true,music:false,shelf:false)
     var idleWidth:CGFloat { cutWidth+wings.left+wings.right }
     var openWing:CGFloat { (openWidth-cutWidth)/2 }
-    var openHeight:CGFloat { cutHeight+252 }
-    var sectionHeight:CGFloat { openHeight-cutHeight }
+    // Keep the shelf and accessory pages full size. Idle overview only
+    // reserves space for the resource cards and an optional audio route.
+    func sectionHeight(for song:Song?) -> CGFloat {
+        if tray || targeting || showDevice {return 252}
+        if let song {return song.isMusic ? 252 : 208}
+        return pods?.device != nil || inlinePods != nil ? 168 : 126
+    }
     var expand: () -> Void = {}
     var leave: () -> Void = {}
     var work: (Material?) -> Void = {_ in}
@@ -116,9 +124,11 @@ struct Island:View {
     @ObservedObject var meter:Monitor
     @ObservedObject var shelf:Shelf
     @ObservedObject var player:Player
+    private var sectionHeight:CGFloat {state.sectionHeight(for:player.song)}
     var body:some View {
         GeometryReader { geometry in
-            let progress = min(1,max(0,(geometry.size.height-state.cutHeight)/state.sectionHeight))
+            let resizing=state.expanded && geometry.size.width >= state.openWidth-1 && geometry.size.height>=state.cutHeight+126
+            let progress = resizing ? 1 : min(1,max(0,(geometry.size.height-state.cutHeight)/sectionHeight))
             let shift = (state.wings.right-state.wings.left)/2
             let spread = min(1,max(0,(geometry.size.width-state.idleWidth)/max(1,state.openWidth-state.idleWidth)))
             let reveal = min(1,max(0,(progress-0.28)/0.69))
@@ -148,7 +158,7 @@ struct Island:View {
             .overlay(alignment:.bottom) {
                 if reveal>0 && progress<1 {
                     LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
-                        .frame(height:min(54,(1-progress)*state.sectionHeight))
+                        .frame(height:min(54,(1-progress)*sectionHeight))
                         .allowsHitTesting(false)
                 }
             }
@@ -176,11 +186,11 @@ struct Island:View {
                         .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else if state.tray { tray }
                 else if state.showDevice,let reading=state.pods,let device=reading.device {
-                    PodsDetails(device:device,reading:reading,back:{state.showDevice=false},settings:state.pane)
+                    PodsDetails(device:device,reading:reading,outputs:state.outputs,preview:player.demo,back:{state.showDevice=false},settings:state.pane)
                 } else { dashboard }
             }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
-            .frame(width:state.openWidth,height:state.sectionHeight)
-        }.frame(width:state.openWidth,height:state.openHeight)
+            .frame(width:state.openWidth,height:sectionHeight)
+        }.frame(width:state.openWidth,height:state.cutHeight+sectionHeight)
     }
     var navigation:some View {
         HStack(spacing:0) {
@@ -200,7 +210,7 @@ struct Island:View {
     var compactBar:some View {
         HStack(spacing:0) {
             HStack(spacing:6) {
-                if player.showsMusic {
+                if player.song != nil {
                     cover(22).overlay(alignment:.bottomTrailing) {
                         if state.wings.caption && !shelf.items.isEmpty { shelfBadge }
                     }
@@ -209,18 +219,18 @@ struct Island:View {
             }.frame(width:state.wings.left).offset(x:4)
             Color.clear.frame(width:state.cutWidth)
             HStack(spacing:4) {
-                if let song=player.song, state.wings.caption {
+                if let song=player.song, player.compactMode == .lyrics, state.wings.caption {
                     caption(song,compact:true).frame(width:LyricLine.compactWidth,height:21).clipped()
-                } else if let song=player.song,player.mode == .wave {
+                } else if let song=player.song,player.compactMode == .wave {
                     waveform(song,count:6).frame(width:27,height:17)
                 }
                 if meter.runner && !state.reduce {
                     LoadIndicator(style:meter.style,rate:meter.speed,usage:meter.history.last ?? 0).frame(width:33,height:18)
-                } else if !state.wings.caption && !shelf.items.isEmpty && !(player.song != nil && player.mode == .wave) {
+                } else if !state.wings.caption && !shelf.items.isEmpty && !(player.song != nil && player.compactMode == .wave) {
                     Label("\(shelf.items.count)",systemImage:"tray.fill").font(.caption)
                 }
             }.overlay(alignment:.bottomTrailing) {
-                if !state.wings.caption && !shelf.items.isEmpty && ((meter.runner && !state.reduce) || (player.song != nil && player.mode == .wave)) {
+                if !state.wings.caption && !shelf.items.isEmpty && ((meter.runner && !state.reduce) || (player.song != nil && player.compactMode == .wave)) {
                     shelfBadge
                 }
             }.frame(width:state.wings.right).offset(x:state.wings.caption ? -5 : 0)
@@ -240,11 +250,7 @@ struct Island:View {
     }
     @ViewBuilder func cover(_ size:CGFloat) -> some View {
         if let image = player.song?.cover { Image(nsImage:image).resizable().scaledToFill().frame(width:size,height:size).clipShape(RoundedRectangle(cornerRadius:size*0.21)) }
-        else if player.song == nil, let icon=player.netEaseClient?.icon {
-            Image(nsImage:icon).resizable().scaledToFit().frame(width:size,height:size)
-                .accessibilityLabel("网易云音乐 · 等待播放")
-        }
-        else { Image(systemName:"music.note").foregroundStyle(lilac).frame(width:size,height:size).background(lilac.opacity(0.16),in:RoundedRectangle(cornerRadius:size*0.21)) }
+        else { Image(systemName:player.song?.fallbackIcon ?? "music.note").foregroundStyle(lilac).frame(width:size,height:size).background(lilac.opacity(0.16),in:RoundedRectangle(cornerRadius:size*0.21)) }
     }
     func switchKnob(_ on:Bool) -> some View {
         Capsule().fill(on ? mint : Color.white.opacity(0.22))
@@ -256,8 +262,12 @@ struct Island:View {
     }
     var dashboard:some View {
         VStack(spacing:8) {
-            nowPlaying
-            modes
+            if let song=player.song {
+                nowPlaying(song)
+                if song.isMusic {modes}
+            } else if state.pods?.device != nil || state.inlinePods != nil {
+                idleAudio
+            }
             HStack(spacing:10) {
                 MonitorCard(title:"CPU",value:meter.cpu,tint:mint,open:state.openActivityMonitor) {
                     GeometryReader { g in

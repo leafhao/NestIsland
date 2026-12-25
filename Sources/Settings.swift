@@ -204,12 +204,15 @@ private struct MusicOptions:View {
     @ObservedObject var player:Player
     @ObservedObject var state:IslandState
     var body:some View {
-        VStack(alignment:.leading,spacing:20) {
+        VStack(alignment:.leading,spacing:12) {
             Text(SettingsPage.music.rawValue).font(.title2.bold())
             SettingsGroup("播放器") {
-                SettingSwitch("音乐展示","从系统读取网易云音乐、QQ 音乐、Apple Music 和 Spotify 的播放信息。",player.enabled,change:app.music)
+                SettingSwitch("播放展示","播放时自动显示，暂停 30 秒后收起。支持网易云音乐、QQ 音乐等。",player.enabled,change:app.music)
                 Divider()
-                Text("显示模式").fontWeight(.medium)
+                SettingSwitch("其他媒体","显示播客、网页和视频等。音乐优先，其他媒体不查歌词、不采集音频。",player.includeOther,change:app.toggleOtherMedia)
+                    .disabled(!player.enabled)
+                Divider()
+                Text("音乐显示模式").fontWeight(.medium)
                 Picker("显示模式",selection:Binding(get:{player.mode},set:app.mode)) {
                     ForEach(MusicMode.allCases,id:\.self) { mode in
                         Text(mode.label).tag(mode)
@@ -220,10 +223,10 @@ private struct MusicOptions:View {
             SettingsGroup("频谱与歌词") {
                 SettingSwitch("实时频谱","需系统音频权限。仅本机分析播放器频谱，不保存或上传音频。",player.live,change:app.toggleAudio)
                 Divider()
-                SettingSwitch("允许 LRCLIB 补充歌词","未匹配到网易云歌词或使用其他播放器时，将歌名和歌手发送给 LRCLIB 查询。",player.external,change:app.toggleExternal)
+                SettingSwitch("允许 LRCLIB 补充歌词","未匹配到歌词时，将曲名和歌手发送给 LRCLIB，仅适用于音乐播放器。",player.external,change:app.toggleExternal)
             }
             VStack(alignment:.leading,spacing:10) {
-                SettingSwitch("AirPods 动态提醒","连接、断开、切换输出或耳机电量低于 20% 时提示。点音乐卡片中的耳机查看电量。",state.podsEnabled,change:app.togglePods)
+                SettingSwitch("AirPods 动态提醒","连接、断开、切换输出或耳机电量低于 20% 时提示。点耳机查看电量、切换输出。",state.podsEnabled,change:app.togglePods)
                 if state.podsEnabled, let reading=state.pods, let device=reading.device {
                     Button("预览连接提醒") {
                         app.showPods(PodsNotice(event:.connected,device:device,output:reading.output))

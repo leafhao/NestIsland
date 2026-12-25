@@ -60,7 +60,8 @@ struct PanelTransition {
 
 extension App {
     var expandedFrame: NSRect {
-        NSRect(x:round(mid-state.openWidth/2),y:top-state.openHeight,width:ceil(state.openWidth),height:state.openHeight)
+        let height=state.cutHeight+state.sectionHeight(for:player.song)
+        return NSRect(x:round(mid-state.openWidth/2),y:top-height,width:ceil(state.openWidth),height:height)
     }
 
     func stopTransition() {

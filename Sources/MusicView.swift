@@ -129,25 +129,44 @@ extension Island {
             }
         }.padding(2).background(.white.opacity(0.045),in:Capsule())
     }
-    var nowPlaying:some View {
+    var idleAudio:some View {
+        let device=state.pods?.device
+        let event=state.inlinePods
+        let active=state.pods?.active==true
+        let color:Color=event?.event == .low ? .orange : active ? mint : .white.opacity(0.72)
+        return Button(action:state.openDevice) {
+            HStack(spacing:8) {
+                Image(systemName:device?.symbol ?? event?.device.symbol ?? "airpods").font(.system(size:16)).foregroundStyle(color)
+                Text(verbatim:event?.title ?? device?.name ?? "AirPods").fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(event?.event.rawValue ?? (active ? "当前输出" : "已连接")).font(.system(size:10)).foregroundStyle(.white.opacity(0.6))
+                Spacer(minLength:0)
+                if let device {
+                    Text(device.percent).monospacedDigit().foregroundStyle((device.lowest ?? 100)<20 ? Color.orange : color)
+                    Image(systemName:"chevron.right").font(.system(size:9,weight:.bold)).foregroundStyle(.white.opacity(0.45))
+                }
+            }.font(.system(size:12)).padding(.horizontal,12).frame(height:34)
+                .background(.white.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
+                .contentShape(Rectangle())
+        }.disabled(device==nil).accessibilityLabel(device==nil ? "AirPods 已断开" : "AirPods 详情")
+        .accessibilityValue(device?.percent ?? "")
+    }
+
+    func nowPlaying(_ song:Song) -> some View {
         VStack(spacing:8) {
             HStack(spacing:12) {
                 cover(52)
                 VStack(alignment:.leading,spacing:5) {
-                    let waiting=player.song == nil && player.netEaseClient != nil
-                    let idleTitle=waiting ? "网易云音乐" : (player.enabled ? "等待播放" : "音乐展示已关闭")
-                    Text(verbatim:player.song?.title ?? idleTitle)
+                    Text(verbatim:song.title)
                         .font(.system(size:15,weight:.semibold)).lineLimit(1)
-                        .help(player.song?.title ?? "")
-                    let by=player.song.map { [$0.artist,Song.sources[$0.source] ?? ""].filter{!$0.isEmpty}.joined(separator:" · ") }
-                    let idleDetail=waiting ? "等待播放" : (player.enabled ? "在网易云音乐或 QQ 音乐中播放歌曲" : "在菜单栏开启音乐展示")
+                        .help(song.title)
+                    let by=[song.artist,song.sourceName].filter{!$0.isEmpty}.joined(separator:" · ")
                     HStack(spacing:5) {
                         let info=state.inlinePods.map { $0.event.rawValue + " · " + $0.title }
-                        let full=info ?? (!player.notice.isEmpty ? player.notice : by ?? idleDetail)
+                        let full=info ?? (!player.notice.isEmpty ? player.notice : by)
                         ViewThatFits(in:.horizontal) {
                             Text(verbatim:full).fixedSize()
-                            if info==nil && player.notice.isEmpty,let artist=player.song?.artist,!artist.isEmpty {
-                                Text(verbatim:artist)
+                            if info==nil && player.notice.isEmpty,!song.artist.isEmpty {
+                                Text(verbatim:song.artist)
                             } else {Text(verbatim:full)}
                         }.font(.system(size:12)).foregroundStyle(info==nil ? .white.opacity(0.67) : mint)
                             .lineLimit(1).help(full)
@@ -155,19 +174,27 @@ extension Island {
                             PodsBadge(device:device,active:reading.active,action:state.openDevice)
                         }
                     }
-                    if let song=player.song { ProgressLine(song:song) }
+                    if song.duration>0 || song.isMusic { ProgressLine(song:song) }
                 }
                 Spacer(minLength:0)
-                if let song=player.song {
+                if player.prefersMusic {
+                    Button {
+                        NSRunningApplication.runningApplications(withBundleIdentifier:song.source).first?.activate()
+                    } label: {
+                        Label("打开播放器",systemImage:"arrow.up.forward.app")
+                            .font(.system(size:11,weight:.medium)).foregroundStyle(mint)
+                            .padding(.horizontal,9).frame(height:28).background(mint.opacity(0.12),in:Capsule())
+                    }.help("媒体键由其他应用接管，打开"+song.sourceName+"控制音乐")
+                } else {
                     HStack(spacing:6) {
-                        control("backward.fill",5,"上一首")
+                        if song.isMusic {control("backward.fill",5,"上一首")}
                         control(song.playing ? "pause.fill":"play.fill",2,"播放或暂停")
                             .background(.white.opacity(0.14),in:Circle())
-                        control("forward.fill",4,"下一首")
+                        if song.isMusic {control("forward.fill",4,"下一首")}
                     }
                 }
             }.frame(height:54)
-            if let song=player.song, player.mode != .standard {
+            if song.isMusic, player.mode != .standard {
                 if player.mode == .lyrics {
                     caption(song,compact:false).frame(height:22)
                 } else {

@@ -56,25 +56,51 @@ extension App {
             player.enabled=true
             mode(.lyrics)
             let clientID=Player.netEaseID
-            let icon=NSRunningApplication.runningApplications(withBundleIdentifier:clientID).first?.icon
-            player.clientChanged(id:clientID,pid:10,icon:icon,terminated:false)
+            player.clientChanged(id:clientID,pid:10,terminated:false)
             try? await Task.sleep(for:.milliseconds(320))
-            precondition(!state.wings.caption && state.wings.left==55 && state.wings.right==0)
+            precondition(state.wings.empty)
             precondition(panel.frame==compactFrame && player.song==nil && player.mode == .lyrics)
             snap(panel,"player-waiting")
             expand()
             try? await Task.sleep(for:.milliseconds(650))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+126)
             snap(panel,"player-waiting-open")
+            let air=PodsDevice(id:"airpods",name:"AirPods",symbol:"airpods",left:85,right:90)
+            state.pods=PodsReading([air],output:"AirPods")
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+168)
+            snap(panel,"idle-pods")
+            state.openDevice()
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && state.showDevice && panel.frame.height==state.cutHeight+252)
+            state.showDevice=false
+            state.pods=nil
+            state.tray=true
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+252)
+            state.tray=false
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+126)
+            player.includeOther=true
+            player.accept(Song(source:"com.apple.podcasts",title:"城市漫步",artist:"周末电台",playing:true,cover:nil,duration:1440,elapsed:31))
+            try? await Task.sleep(for:.milliseconds(410))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+208 && !state.wings.caption && player.lyricTrack==nil)
+            snap(panel,"other-media")
+            player.clientChanged(id:"com.apple.podcasts",pid:123,terminated:true)
+            player.includeOther=false
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+126 && state.wings.empty)
+            print("Adaptive height, idle AirPods, tray, media and termination passed")
             collapse()
             try? await Task.sleep(for:.milliseconds(400))
             player.song=Song(source:clientID,title:"Test",artist:"Test",playing:true,cover:nil,pid:10)
             try? await Task.sleep(for:.milliseconds(320))
             precondition(state.wings.caption && panel.frame==compactFrame)
-            player.clientChanged(id:clientID,pid:11,icon:icon,terminated:false)
-            player.clientChanged(id:clientID,pid:10,icon:nil,terminated:true)
+            player.clientChanged(id:clientID,pid:11,terminated:false)
+            player.clientChanged(id:clientID,pid:10,terminated:true)
             try? await Task.sleep(for:.milliseconds(320))
-            precondition(player.netEaseClient?.pid==11 && player.song==nil && state.wings.left==55 && !state.wings.caption)
-            player.clientChanged(id:clientID,pid:11,icon:nil,terminated:true)
+            precondition(player.song==nil && state.wings.empty)
+            player.clientChanged(id:clientID,pid:11,terminated:true)
             try? await Task.sleep(for:.milliseconds(320))
             precondition(state.wings.empty && panel.frame==compactFrame)
             mode(.standard)
@@ -92,7 +118,17 @@ extension App {
             try? await Task.sleep(for:.milliseconds(560))
             let fixture=Song(source:"com.netease.163music",title:"晚风经过",artist:"NestIsland 演示",playing:true,cover:nil,duration:226,elapsed:62)
             player.song=fixture
+            try? await Task.sleep(for:.milliseconds(380))
+            precondition(panel.frame==expandedFrame && panel.frame.height==state.cutHeight+252)
             player.lyrics.preview([LyricLine(start:1,text:"云在山的另一边，慢慢走过草地")])
+            player.includeOther=true
+            player.accept(Song(source:"com.apple.Safari",title:"网页视频",artist:"",playing:true,cover:nil))
+            mode(.lyrics)
+            try? await Task.sleep(for:.milliseconds(250))
+            precondition(player.prefersMusic && player.lyricTrack==fixture.track)
+            snap(panel,"priority")
+            player.accept(fixture)
+            player.includeOther=false
             meter.runner=true; meter.style = .rabbit
             meter.percentage=true
             meter.history = (0..<30).map { (idx:Int) -> Double in
@@ -159,8 +195,17 @@ extension App {
             try? await Task.sleep(for:.milliseconds(560))
             precondition(state.expanded && state.showDevice && state.banner==nil && panel.frame==expandedFrame)
             snap(panel,"pods-details")
+            state.outputs.open(preview:[
+                AudioOutput(id:1,uid:"A",name:demo.name,selected:true),
+                AudioOutput(id:2,uid:"B",name:"MacBook Pro 扬声器",selected:false),
+                AudioOutput(id:3,uid:"C",name:"外接显示器",selected:false)
+            ])
+            try? await Task.sleep(for:.milliseconds(260))
+            precondition(panel.frame==expandedFrame && state.outputs.rows.count==3)
+            snap(panel,"outputs")
             state.showDevice=false
             try? await Task.sleep(for:.milliseconds(150))
+            precondition(!state.outputs.visible && state.outputs.rows.isEmpty)
             snap(panel,"pods-card")
             receivePods(PodsReading([],output:"扬声器"),event:PodsNotice(event:.disconnected,device:demo,output:"扬声器"))
             precondition(state.inlinePods?.event == .disconnected && state.banner==nil && state.pods?.device==nil)
@@ -514,7 +559,42 @@ private func checkLyricSources() throws {
     check("Literal plus",url.contains("A%2BB") && url.contains("C%2BD"))
 
     // Synthetic source only. No preferences, remote requests or actual music.
-    let feed=LyricFeed { _ in [LyricLine(start:0,text:"remote")] }
+    let compact = #"""
+    {"list":[
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":9,"dt":123000,"ar":[{"name":"A/B"}],"al":{"name":"Original"}}},
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":11,"dt":123600,"ar":[{"name":"B/A"}],"al":{"name":"Original"}}},
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":11,"dt":123600,"ar":[{"name":"B/A"}],"al":{"name":"Original"}}},
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":12,"dt":123800,"ar":[{"name":"A/B"}],"al":{"name":"Original"}}},
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":13,"dt":123000,"ar":[{"name":"A"}],"al":{"name":"Original"}}},
+      {"resourceType":"track","track":{"name":"Demo(Live)","id":14,"dt":123000,"ar":[{"name":"A/B"}],"al":{"name":"Other"}}},
+      {"resourceType":"track","track":{"name":"Demo","id":15,"dt":123000,"ar":[{"name":"A/B"}],"al":{"name":"Original"}}}
+    ]}
+    """#
+    try Data(compact.utf8).write(to:path)
+    check("Compact fields",track.queuedNetEaseID(at:path)=="9")
+    let ids=track.alternateIDs(excluding:"9",folder:folder,database:dbPath.path)
+    check("Same recording only",ids==["11","8"])
+    var noAlbum=track
+    noAlbum.album=""
+    check("Missing album",noAlbum.alternateIDs(excluding:"9",folder:folder,database:dbPath.path).isEmpty)
+    let local=LyricFeed(resolve:{_ in "9"},alternatives:{_,_ in ids},lookup:{ id in
+        if id=="11" {throw LyricFeed.LookupError.instrumental}
+        return id=="8" ? [LyricLine(start:0,text:"matched")] : []
+    },externalLookup:{_ in preconditionFailure("local match must end search")})
+    local.update(track,allowExternal:true)
+    waitFor {local.status == .ready && local.lines.first?.text=="matched"}
+    let pure=LyricFeed(resolve:{_ in "9"},alternatives:{_,_ in preconditionFailure()},lookup:{_ in
+        throw LyricFeed.LookupError.instrumental
+    },externalLookup:{_ in preconditionFailure()})
+    pure.update(track,allowExternal:true)
+    waitFor {pure.status == .instrumental}
+    let failed=LyricFeed(resolve:{_ in "9"},alternatives:{_,_ in preconditionFailure()},lookup:{_ in
+        throw URLError(.timedOut)
+    })
+    failed.update(track,allowExternal:false)
+    waitFor {failed.status == .failed}
+    print("Compact records, alternate ID filtering, local fallback, instrumental and network failure passed")
+    let feed=LyricFeed(externalLookup:{ _ in [LyricLine(start:0,text:"remote")] })
     feed.update(plus,allowExternal:true)
     waitFor {feed.status == .ready && feed.lines.first?.text=="remote"}
     feed.update(plus,allowExternal:false)
@@ -623,10 +703,106 @@ private func checkPods() {
     precondition(history.accept(PodsReading([],output:"Mac"))==nil)
     var startup=PodsHistory()
     precondition(startup.accept(reading())==nil)
+    let target=AudioOutput(id:1,uid:"A",name:"Demo",selected:false)
+    let selected=AudioOutput(id:1,uid:"A",name:"Demo",selected:true)
+    let reused=AudioOutput(id:1,uid:"B",name:"Demo",selected:false)
+    var list=[target],writes=0
+    func choose(_ succeeds:Bool,confirm:Bool=false) -> Bool {
+        PodsSource.select(target,read:{list},write:{ id in
+            precondition(id==target.id)
+            writes+=1
+            return succeeds
+        },wait:{if confirm {list=[selected]}})
+    }
+    precondition(choose(true,confirm:true) && writes==1)
+    precondition(choose(true) && writes==1)
+    list=[reused]
+    precondition(!choose(true) && writes==1)
+    list=[]
+    precondition(!choose(true) && writes==1)
+    list=[target]
+    precondition(!choose(false) && writes==2)
+    precondition(!choose(true) && writes==3)
+    print("Output switch, stale IDs, disconnect, denial and unconfirmed writes passed")
     print("AirPods parser, connection, routing, missing readings, low charge and quiet startup passed")
 }
 
+private func checkPlaybackVisibility() {
+    let player=Player(pauseGrace:0.15)
+    player.enabled=true
+    player.demo=true
+    player.includeOther=false
+    player.mode = .lyrics
+    let music=Song(source:Player.netEaseID,title:"Sample",artist:"Artist",playing:true,cover:nil,pid:10)
+    let pause=Song(source:music.source,title:music.title,artist:music.artist,playing:false,cover:nil,pid:10)
+    player.accept(pause)
+    precondition(player.song==nil)
+    player.accept(music)
+    precondition(player.lyricTrack != nil)
+    player.accept(pause)
+    precondition(player.song?.playing==false)
+    player.accept(music)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.24))
+    precondition(player.song?.playing==true)
+    player.accept(pause)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.10))
+    player.accept(pause)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.09))
+    precondition(player.song==nil)
+    player.accept(pause)
+    precondition(player.song==nil)
+    for id in Song.otherSources.keys {
+        let payload:[String:Any]=["title":"Example","parentApplicationBundleIdentifier":id,"playing":true]
+        precondition(Song.decode(payload)==nil)
+        let other=Song.decode(payload,includingOther:true)!
+        precondition(!other.isMusic)
+        player.accept(other)
+        precondition(player.song==nil)
+        player.includeOther=true
+        player.accept(other)
+        precondition(player.song?.source==id && player.lyricTrack==nil && player.compactMode == .standard)
+        player.stop()
+        player.includeOther=false
+    }
+    let browser=Song(source:"com.apple.Safari",title:"Page",artist:"",playing:true,cover:nil)
+    let stopped=Song(source:browser.source,title:browser.title,artist:"",playing:false,cover:nil)
+    player.includeOther=true
+    player.accept(music)
+    player.accept(browser)
+    player.accept(browser)
+    precondition(player.lyricTrack==music.track && player.prefersMusic)
+    player.reconcileMusic(music)
+    precondition(player.song?.isMusic==true)
+    player.accept(Song(source:browser.source,title:"Old page",artist:"",playing:false,cover:nil))
+    precondition(player.prefersMusic)
+    player.reconcileMusic(nil)
+    precondition(player.song?.source==browser.source && !player.prefersMusic && player.lyricTrack==nil)
+    player.reconcileMusic(music)
+    player.accept(stopped)
+    precondition(player.lyricTrack==music.track)
+    player.reconcileMusic(nil)
+    precondition(player.song==nil)
+    player.accept(music)
+    player.accept(browser)
+    player.accept(pause)
+    precondition(player.song?.source==browser.source)
+    player.accept(music)
+    player.accept(browser)
+    player.clientChanged(id:music.source,pid:10,terminated:true)
+    precondition(player.song?.source==browser.source)
+    player.accept(music)
+    player.accept(browser)
+    player.clientChanged(id:browser.source,pid:10,terminated:true)
+    player.reconcileMusic(nil)
+    precondition(player.song==nil && !player.prefersMusic)
+    player.stop()
+    precondition(Song.decode(["title":"Meeting","bundleIdentifier":"test.call"],includingOther:true)==nil)
+    precondition(Song.decode(["title":"   ","bundleIdentifier":"com.apple.podcasts"],includingOther:true)==nil)
+    print("Playback visibility, pause expiry, resumption and source filtering passed")
+}
+
 func checks() throws {
+    checkPlaybackVisibility()
     checkPods()
     checkLoginItem()
     try checkQueuedLyrics()

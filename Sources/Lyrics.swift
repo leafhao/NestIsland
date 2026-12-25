@@ -134,6 +134,10 @@ struct Track:Hashable {
     // Use the same ordering for queue, library and fallback search results.
     // Missing metadata is common. Reject explicit conflicts, tolerate subsets.
     fileprivate func score(title other:String, artists:[String], seconds:Double, album record:String) -> Double? {
+        ranking(title:other,artists:artists,seconds:seconds,album:record)?.score
+    }
+
+    private func ranking(title other:String, artists:[String], seconds:Double, album record:String) -> (score:Double,exact:Bool)? {
         guard !title.isEmpty, Self.canonical(title)==Self.canonical(other),
               seconds.isFinite, seconds>0, duration>0, abs(seconds-Double(duration))<3 else {return nil}
         let names=Self.artistNames(artist)
@@ -142,63 +146,102 @@ struct Track:Hashable {
               names.isSubset(of:candidate) || candidate.isSubset(of:names) else {return nil}
         let known = !album.isEmpty && !record.isEmpty
         guard !known || Self.canonical(album)==Self.canonical(record) else {return nil}
-        return (known ? 8.0 : 0) + (names==candidate ? 4.0 : 0) - abs(seconds-Double(duration))
+        let delta=abs(seconds-Double(duration))
+        let exact=known && !Self.canonical(album).isEmpty && names==candidate && delta<=0.75
+        return ((known ? 8.0 : 0) + (names==candidate ? 4.0 : 0) - delta,exact)
     }
 
-    private func match(_ obj:[String:Any]) -> (id:String,score:Double)? {
+    private struct Match {
+        let id:String
+        let score:Double
+        let exact:Bool
+    }
+
+    private func match(_ obj:[String:Any]) -> Match? {
         guard let name=obj["name"] as? String,
-              let artists=obj["artists"] as? [[String:Any]], let ms=obj["duration"] as? Double,
-              let score=score(title:name,artists:artists.compactMap{$0["name"] as? String},seconds:ms/1000,
-                              album:(obj["album"] as? [String:Any])?["name"] as? String ?? ""),
+              let artists=(obj["artists"] ?? obj["ar"]) as? [[String:Any]],
+              let ms=(obj["duration"] ?? obj["dt"]) as? Double,
+              let rank=ranking(title:name,artists:artists.compactMap{$0["name"] as? String},seconds:ms/1000,
+                              album:((obj["album"] ?? obj["al"]) as? [String:Any])?["name"] as? String ?? ""),
               let id=obj["id"] as? String ?? (obj["id"] as? NSNumber)?.stringValue,
               let n=Int64(id), n>0 else {return nil}
-        return (String(n),score)
+        return Match(id:String(n),score:rank.score,exact:rank.exact)
     }
 
     // Some streamed tracks only exist in the active queue. Match locally and
     // discard the queue immediately. No other entry is requested or cached.
-    func queuedNetEaseID(at url:URL) -> String? {
+    private func queueMatches(at url:URL) -> [Match] {
         guard netease, !artist.isEmpty, duration>0,
               let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size<=8_000_000,
               let data=try? Data(contentsOf:url), data.count<=8_000_000,
-              let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {return nil}
+              let root=try? JSONSerialization.jsonObject(with:data) as? [String:Any] else {return []}
         // Private FM keeps the current song directly in queue[currentIndex].
         // Never guess another FM entry if the pointer is stale or malformed.
         if let queue=root["queue"] as? [Any] {
             guard let index=root["currentIndex"] as? Int, queue.indices.contains(index),
-                  let current=queue[index] as? [String:Any] else {return nil}
-            return match(current)?.id
+                  let current=queue[index] as? [String:Any] else {return []}
+            return match(current).map {[$0]} ?? []
         }
-        guard let entries=root["list"] as? [Any] else {return nil}
-        var best:(id:String,score:Double)?
+        guard let entries=root["list"] as? [Any] else {return []}
+        var matches=[Match]()
         for case let entry as [String:Any] in entries {
             guard entry["resourceType"] as? String == "track",
                   let track=entry["track"] as? [String:Any], let candidate=match(track) else {continue}
-            if candidate.score > (best?.score ?? -.infinity) {best=candidate}
+            matches.append(candidate)
         }
-        return best?.id
+        return matches.sorted{$0.score>$1.score}
     }
 
-    func activeNetEaseID(in folder:URL) -> String? {
+    func queuedNetEaseID(at url:URL) -> String? {queueMatches(at:url).first?.id}
+
+    private func queueFiles(in folder:URL) -> [URL] {
         let recent=["playingList","fmPlay"].compactMap { name -> (URL,Date)? in
             let url=folder.appendingPathComponent(name)
             guard let date=try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate else {return nil}
             return (url,date)
         }.sorted { $0.1>$1.1 }
-        for (url,_) in recent {
+        return recent.map{$0.0}
+    }
+
+    func activeNetEaseID(in folder:URL) -> String? {
+        for url in queueFiles(in:folder) {
             if let id=queuedNetEaseID(at:url) {return id}
         }
         return nil
     }
 
+    private var storage:URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage")
+    }
     func localNetEaseID(at path:String?=nil) -> String? {
-        guard netease, !artist.isEmpty, duration>0 else {return nil}
-        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/com.netease.163music/Documents/storage")
-        if path == nil, let id=activeNetEaseID(in:root.appendingPathComponent("file_storage/webdata/file")) {return id}
-        let url=root.appendingPathComponent("sqlite_storage.sqlite3")
+        guard netease,!artist.isEmpty,duration>0 else {return nil}
+        if path==nil,let id=activeNetEaseID(in:storage.appendingPathComponent("file_storage/webdata/file")) {return id}
+        return libraryMatches(at:path ?? storage.appendingPathComponent("sqlite_storage.sqlite3").path).first?.id
+    }
+
+    // Scan the library only after an empty timed result. Never search the
+    // network by title or consult upcoming private FM entries.
+    func alternateIDs(excluding primary:String,folder:URL?=nil,database:String?=nil) -> [String] {
+        guard netease,!artist.isEmpty,duration>0,!Self.canonical(album).isEmpty else {return []}
+        var seen:Set<String>=[primary], ids=[String]()
+        func append(_ matches:[Match]) {
+            for match in matches where match.exact && seen.insert(match.id).inserted {
+                ids.append(match.id)
+                if ids.count==2 {break}
+            }
+        }
+        for url in queueFiles(in:folder ?? storage.appendingPathComponent("file_storage/webdata/file")) {
+            append(queueMatches(at:url))
+            if ids.count==2 {return ids}
+        }
+        append(libraryMatches(at:database ?? storage.appendingPathComponent("sqlite_storage.sqlite3").path))
+        return ids
+    }
+
+    private func libraryMatches(at path:String) -> [Match] {
         var db:OpaquePointer?
         defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(path ?? url.path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nil)==SQLITE_OK else {return nil}
+        guard sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nil)==SQLITE_OK else {return []}
         sqlite3_busy_timeout(db,80)
         // NOCASE ignores only ASCII case. Match the queue's title rules
         // before selecting any JSON records from this read-only connection.
@@ -206,8 +249,8 @@ struct Track:Hashable {
             let a=Track.canonical(String(decoding:UnsafeRawBufferPointer(start:p1,count:Int(n1)),as:UTF8.self))
             let b=Track.canonical(String(decoding:UnsafeRawBufferPointer(start:p2,count:Int(n2)),as:UTF8.self))
             return a==b ? 0 : (a<b ? -1 : 1)
-        })==SQLITE_OK else {return nil}
-        var best:(id:String,score:Double)?
+        })==SQLITE_OK else {return []}
+        var matches=[Match]()
         for table in ["historyTracks","dbTrack"] {
             var q:OpaquePointer?
             defer { sqlite3_finalize(q) }
@@ -218,10 +261,10 @@ struct Track:Hashable {
                 guard let raw=sqlite3_column_text(q,0),
                       let obj=try? JSONSerialization.jsonObject(with:Data(String(cString:raw).utf8)) as? [String:Any],
                       let candidate=match(obj) else {continue}
-                if candidate.score > (best?.score ?? -.infinity) {best=candidate}
+                matches.append(candidate)
             }
         }
-        return best?.id
+        return matches.sorted{$0.score>$1.score}
     }
 }
 
@@ -247,7 +290,16 @@ final class LyricFeed:ObservableObject {
     private var externalEnabled=false
     private let externalLookup:(Track) async throws -> [LyricLine]
 
-    init(externalLookup:@escaping (Track) async throws -> [LyricLine] = LyricFeed.lrclib) {
+    private let resolve:(Track)->String?
+    private let alternatives:(Track,String)->[String]
+    private let lookup:(String) async throws -> [LyricLine]
+    init(resolve:@escaping (Track)->String? = {$0.localNetEaseID()},
+         alternatives:@escaping (Track,String)->[String] = {$0.alternateIDs(excluding:$1)},
+         lookup:@escaping (String) async throws -> [LyricLine] = LyricFeed.netEase,
+         externalLookup:@escaping (Track) async throws -> [LyricLine] = LyricFeed.lrclib) {
+        self.resolve=resolve
+        self.alternatives=alternatives
+        self.lookup=lookup
         self.externalLookup=externalLookup
     }
     private var job:Task<Void,Never>?
@@ -258,7 +310,7 @@ final class LyricFeed:ObservableObject {
     private static func request(_ url:URL) async throws -> Any {
         try Task.checkCancellation()
         var r=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
-        r.setValue("NestIsland/0.2.14 (macOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("NestIsland/0.2.16 (macOS)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await session.data(for:r)
         guard (response as? HTTPURLResponse)?.statusCode==200,data.count<4_000_000 else {throw URLError(.badServerResponse)}
         return try JSONSerialization.jsonObject(with:data)
@@ -356,19 +408,29 @@ final class LyricFeed:ObservableObject {
         if retry {cache.removeValue(forKey:track)}
         if let hit=cache[track] {lines=hit;return}
         status = .loading
-        job=Task { [weak self, externalLookup] in
+        job=Task { [weak self,resolve,alternatives,lookup,externalLookup] in
             var result=[LyricLine]()
             var failed=false
             var instrumental=false
-            var matched=track.localNetEaseID()
+            var matched=resolve(track)
             // The playback event may arrive before the client commits the track.
             if matched == nil && track.netease && !track.artist.isEmpty && track.duration>0 {
                 do { try await Task.sleep(for:.milliseconds(1100)) } catch {return}
-                matched=track.localNetEaseID()
+                matched=resolve(track)
             }
             if let id=matched {
-                do {result=try await Self.netEase(id)}
-                catch LookupError.instrumental {instrumental=true}
+                do {
+                    result=try await lookup(id)
+                    if result.isEmpty && !Task.isCancelled {
+                        for alternate in alternatives(track,id) {
+                            try Task.checkCancellation()
+                            // A secondary record cannot classify the original as instrumental.
+                            do {result=try await lookup(alternate)}
+                            catch LookupError.instrumental {continue}
+                            if !result.isEmpty {break}
+                        }
+                    }
+                } catch LookupError.instrumental {instrumental=true}
                 catch {failed=true}
             }
             if result.isEmpty && !instrumental && allowExternal && !Task.isCancelled {

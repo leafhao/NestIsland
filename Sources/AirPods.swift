@@ -116,16 +116,6 @@ enum PodsSource {
     static func address(_ selector:AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector:selector,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
     }
-    static func outputName() -> String {
-        var property=address(kAudioHardwarePropertyDefaultOutputDevice)
-        var device=AudioDeviceID(0), size=UInt32(MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(system,&property,0,nil,&size,&device)==noErr,device != 0 else {return ""}
-        property=address(kAudioObjectPropertyName)
-        var name:Unmanaged<CFString>?
-        size=UInt32(MemoryLayout.size(ofValue:name))
-        guard AudioObjectGetPropertyData(device,&property,0,nil,&size,&name)==noErr,let name else {return ""}
-        return name.takeRetainedValue() as String
-    }
     static func devices() -> [PodsDevice]? {
         let process=Process(), pipe=Pipe()
         process.executableURL=URL(fileURLWithPath:"/usr/sbin/system_profiler")

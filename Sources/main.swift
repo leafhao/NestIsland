@@ -35,7 +35,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     var noticeTimeout:DispatchWorkItem?
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.14"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.16"
     let route=SettingsRoute()
     lazy var loginItem = testing ? LoginItem(service:TestLoginService()) : LoginItem()
     let draft=Draft()
@@ -52,6 +52,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     var transition:PanelTransition?
     var sink:AnyCancellable?
     var songSink:AnyCancellable?
+    var layoutSink:AnyCancellable?
     var testing = CommandLine.arguments.contains("--smoke")
     var screen:NSScreen? { Placement.screen(hidden:hidden || asleep, testAsleep:testing) }
     var top:CGFloat = 0, mid:CGFloat = 0
@@ -99,11 +100,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         sink = shelf.$items.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.organizer.changed(); self?.updateWings() }
         }
-        songSink=player.$song.map { $0 != nil }.removeDuplicates()
-            .combineLatest(player.$netEaseClient.map { $0 != nil }.removeDuplicates())
+        songSink=player.$song.map { $0?.isMusic }.removeDuplicates()
+            .receive(on:DispatchQueue.main)
             .sink { [weak self] _ in
-            DispatchQueue.main.async { self?.updateWings() }
-        }
+                self?.updateWings()
+                self?.refreshHeight()
+            }
+        layoutSink=state.$tray.combineLatest(state.$showDevice,state.$pods.map { $0?.device != nil },state.$inlinePods.map { $0 != nil })
+            .map { $0 || $1 ? 2 : ($2 || $3 ? 1 : 0) }
+            .removeDuplicates().receive(on:DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshHeight() }
         NotificationCenter.default.addObserver(self,selector:#selector(reposition),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self,selector:#selector(reposition),name:NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,object:nil)
@@ -187,7 +193,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         }
         m.addItem(look); look.submenu=choices
         m.addItem(.separator())
-        add("音乐展示",#selector(music),player.enabled)
+        add("播放展示",#selector(music),player.enabled)
         let musicMenu=NSMenuItem(title:"音乐模式 · " + player.mode.label,action:nil,keyEquivalent:"")
         let modes=NSMenu()
         for mode in MusicMode.allCases {
@@ -258,8 +264,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     @objc func toggleExternal() {
         player.external.toggle()
         if !testing { UserDefaults.standard.set(player.external,forKey:"externalLyrics") }
-        if !testing && player.mode == .lyrics {player.lyrics.update(player.song?.track,allowExternal:player.external,retry:true)}
+        if !testing && player.mode == .lyrics {player.lyrics.update(player.lyricTrack,allowExternal:player.external,retry:true)}
         menu()
+    }
+    func toggleOtherMedia() {
+        player.includeOther.toggle()
+        guard !testing else {return}
+        UserDefaults.standard.set(player.includeOther,forKey:"includeOtherMedia")
+        // Re-subscribe so the current Now Playing snapshot uses the new filter.
+        player.stop()
+        if player.enabled && screen != nil {player.start()}
     }
     @objc func music() {
         player.enabled.toggle()
@@ -309,13 +323,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     }
     func updateWings() {
         let wings=Wings(percentage:meter.percentage, indicator:meter.runner && !state.reduce,
-                        music:player.showsMusic, shelf:!shelf.items.isEmpty,mode:player.compactMode)
+                        music:player.song != nil, shelf:!shelf.items.isEmpty,mode:player.compactMode)
         guard wings != state.wings else { return }
         state.wings=wings
         if panel.isVisible && !state.expanded && state.banner==nil {
             resize(to:compactFrame,duration:0.18)
             pointerMoved(force:true)
         }
+    }
+    private func refreshHeight() {
+        guard state.expanded,panel.isVisible, (transition?.to ?? panel.frame) != expandedFrame else {return}
+        resize(to:expandedFrame,duration:0.22)
+        pointerMoved(force:true)
     }
     func expand() {
         guard screen != nil, panel.isVisible else { return }
