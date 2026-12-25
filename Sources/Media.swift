@@ -323,9 +323,27 @@ final class Player: ObservableObject {
         stream = nil; display(nil)
         if p?.isRunning == true { p?.terminate() }
     }
+    static func seekArguments(song:Song,seconds:Double) -> [String]? {
+        guard song.isMusic,song.duration>0,song.duration<=604800,seconds.isFinite else {return nil}
+        let position=min(song.duration,max(0,seconds))
+        return ["seek",String(Int64((position*1e6).rounded()))]
+    }
+    static func matches(_ target:Song,active:Song?,seeking:Bool) -> Bool {
+        guard let active,active.source==target.source else {return false}
+        if !seeking {return true}
+        return target.track==active.track && (target.pid<=0 || active.pid==target.pid)
+    }
+    func seek(_ seconds:Double,from target:Song) {
+        guard !prefersMusic,!demo,Self.matches(target,active:song,seeking:true),
+              let args=Self.seekArguments(song:target,seconds:seconds) else {return}
+        send(args,to:target,seeking:true)
+    }
     func control(_ code:Int) {
-        guard !prefersMusic,let song, let stream, code==2 || (song.isMusic && [4,5].contains(code)) else { return }
-        let expected=song.source
+        guard !prefersMusic,let song,code==2 || (song.isMusic && [4,5].contains(code)) else {return}
+        send(["send",String(code)],to:song,seeking:false)
+    }
+    private func send(_ arguments:[String],to song:Song,seeking:Bool) {
+        guard let stream else {return}
         DispatchQueue.global(qos:.userInitiated).async {
             let p = Self.process(["get","--no-artwork"])
             let pipe = Pipe(); p.standardOutput = pipe
@@ -334,13 +352,13 @@ final class Player: ObservableObject {
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
                 let active = try JSONSerialization.jsonObject(with:data,options:.fragmentsAllowed)
-                guard Song.decode(active,includingOther:!song.isMusic)?.source == expected, stream.isRunning else { throw Failure("播放来源已切换") }
-                let cmd = Self.process(["send",String(code)])
+                guard Self.matches(song,active:Song.decode(active,includingOther:!song.isMusic),seeking:seeking),stream.isRunning else { throw Failure("播放来源已切换") }
+                let cmd = Self.process(arguments)
                 cmd.standardOutput = FileHandle.nullDevice
                 try cmd.run(); cmd.waitUntilExit()
                 guard cmd.terminationStatus == 0 else { throw Failure("播放器未响应") }
             } catch {
-                DispatchQueue.main.async { if self.stream === stream { self.notice = "控制失败，请检查当前播放器" } }
+                DispatchQueue.main.async { if self.stream === stream,self.song?.track==song.track { self.notice = seeking ? "无法跳转，请检查播放器" : "控制失败，请检查当前播放器" } }
             }
         }
     }

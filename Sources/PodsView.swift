@@ -57,41 +57,38 @@ struct PodsBanner:View {
     }
 }
 
-struct PodsDetails:View {
-    let device:PodsDevice
-    let reading:PodsReading
+struct OutputList:View {
+    let device:PodsDevice?
     @ObservedObject var outputs:OutputPicker
-    let preview:Bool
     let back:()->Void
+    let backLabel:String
     let settings:(String)->Void
     var body:some View {
-        if outputs.visible {routes} else {details}
-    }
-    private var routes:some View {
         VStack(spacing:10) {
             HStack(spacing:10) {
-                Button {outputs.close()} label: {
+                Button(action:back) {
                     Image(systemName:"chevron.left").frame(width:26,height:26)
                         .background(.white.opacity(0.1),in:Circle())
-                }.accessibilityLabel("返回耳机详情")
+                }.accessibilityLabel(backLabel)
                 Text("声音输出").font(.system(size:15,weight:.semibold))
                 Spacer()
                 Button {settings("com.apple.Sound-Settings.extension")} label: {
                     Label("声音设置",systemImage:"slider.horizontal.3").foregroundStyle(mint)
                 }
             }
+            VolumeLine(outputs:outputs)
             ScrollView {
-                VStack(spacing:5) {
+                VStack(spacing:4) {
                     ForEach(outputs.rows) { row in
                         Button {outputs.choose(row)} label: {
                             HStack(spacing:10) {
-                                Image(systemName:PodsDevice.key(row.name)==device.id ? device.symbol : "speaker.wave.2.fill")
+                                Image(systemName:PodsDevice.key(row.name)==device?.id ? (device?.symbol ?? "airpods") : "speaker.wave.2.fill")
                                     .frame(width:22)
                                 Text(verbatim:row.name).lineLimit(1).truncationMode(.middle)
                                 Spacer()
                                 if outputs.pending==row.id {ProgressView().controlSize(.small)}
                                 else if row.selected {Image(systemName:"checkmark.circle.fill")}
-                            }.padding(.horizontal,14).frame(height:38)
+                            }.padding(.horizontal,14).frame(height:34)
                                 .foregroundStyle(row.selected ? mint : .white)
                                 .background(row.selected ? mint.opacity(0.13) : .white.opacity(0.075),in:RoundedRectangle(cornerRadius:10))
                                 .contentShape(Rectangle())
@@ -100,9 +97,23 @@ struct PodsDetails:View {
                     }
                 }
             }
-            Text(outputs.message.isEmpty ? "更改 Mac 默认声音输出，麦克风保持不变。" : outputs.message)
+            Text(outputs.message.isEmpty ? "切换默认输出，不改变麦克风。" : outputs.message)
                 .font(.system(size:11)).foregroundStyle(outputs.message.isEmpty ? .white.opacity(0.55) : .orange)
         }
+    }
+}
+
+struct PodsDetails:View {
+    let device:PodsDevice
+    let reading:PodsReading
+    @ObservedObject var outputs:OutputPicker
+    let preview:Bool
+    let back:()->Void
+    let settings:(String)->Void
+    var body:some View {
+        if outputs.visible {
+            OutputList(device:device,outputs:outputs,back:outputs.close,backLabel:"返回耳机详情",settings:settings)
+        } else {details}
     }
     private var details:some View {
         VStack(spacing:12) {
@@ -187,14 +198,16 @@ extension App {
     func cancelPodsNotice() {
         noticeTimeout?.cancel();noticeTimeout=nil
         state.inlinePods=nil
-        if state.banner != nil {
+        if state.banner != nil || state.power != nil {
             state.banner=nil
+            state.power=nil
             if panel.isVisible && !state.expanded {resize(to:compactFrame,duration:0.23)}
         }
     }
 
     func showPodsDetails() {
         guard state.pods?.device != nil else {expand();return}
+        state.resetPages()
         state.tray=false
         if !state.expanded {expand()}
         state.showDevice=true
@@ -221,7 +234,7 @@ extension App {
     func receivePods(_ reading:PodsReading,event:PodsNotice?) {
         guard state.podsEnabled, screen != nil else {return}
         state.pods=reading
-        if reading.device==nil {state.showDevice=false} else {state.outputs.refresh()}
+        if reading.device==nil && state.showDevice {state.showDevice=false}
         if let event {showPods(event)}
     }
 }

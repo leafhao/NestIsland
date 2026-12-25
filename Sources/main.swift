@@ -32,10 +32,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     lazy var organizer = Organizer(shelf)
     let panel = NotchPanel(contentRect:.init(x:0,y:0,width:300,height:32),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let pods=PodsMonitor()
+    let power=PowerMonitor()
     var noticeTimeout:DispatchWorkItem?
     var editor:NSWindow?
     var preferences:NSWindow?
-    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.16"
+    static let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.2.17"
     let route=SettingsRoute()
     lazy var loginItem = testing ? LoginItem(service:TestLoginService()) : LoginItem()
     let draft=Draft()
@@ -82,6 +83,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         panel.contentView = v
         v.addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseEnteredAndExited,.activeAlways,.inVisibleRect,.enabledDuringMouseDrag],owner:panel,userInfo:nil))
         panel.pair = { [weak self] _ in self?.pointerMoved() }
+        power.changed = { [weak self] reading in self?.showPower(reading) }
+        state.openAudio = { [weak self] in
+            guard let self else {return}
+            self.state.resetPages()
+            self.state.tray=false
+            self.state.showAudio=true
+            self.state.outputs.open(preview:self.testing ? [] : nil)
+        }
         pods.changed = { [weak self] reading,event in self?.receivePods(reading,event:event) }
         state.openDevice = { [weak self] in self?.showPodsDetails() }
         state.pane = { [weak self] name in
@@ -108,7 +117,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             }
         layoutSink=state.$tray.combineLatest(state.$showDevice,state.$pods.map { $0?.device != nil },state.$inlinePods.map { $0 != nil })
             .map { $0 || $1 ? 2 : ($2 || $3 ? 1 : 0) }
-            .removeDuplicates().receive(on:DispatchQueue.main)
+            .removeDuplicates().combineLatest(state.$ranking,state.$showAudio).receive(on:DispatchQueue.main)
             .sink { [weak self] _ in self?.refreshHeight() }
         NotificationCenter.default.addObserver(self,selector:#selector(reposition),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         let center = NSWorkspace.shared.notificationCenter
@@ -157,7 +166,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         w.makeKeyAndOrderFront(nil)
     }
     func applicationWillTerminate(_ n:Notification) {
-        pods.stop(); noticeTimeout?.cancel()
+        pods.stop(); power.stop(); noticeTimeout?.cancel()
         stopMotion(); draft.cancel(); organizer.cancel(); player.stop(); meter.stop(); key?.uninstall()
         try? FileManager.default.removeItem(at:organizer.temp)
     }
@@ -298,8 +307,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
         stopMotion()
         panel.orderOut(nil)
         cancelPodsNotice()
-        state.showDevice=false
+        state.resetPages()
         syncPods()
+        syncPower()
         editor?.orderOut(nil); preferences?.orderOut(nil); route.reset(draft)
         state.expanded=false; state.targeting=false
         state.reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -326,7 +336,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
                         music:player.song != nil, shelf:!shelf.items.isEmpty,mode:player.compactMode)
         guard wings != state.wings else { return }
         state.wings=wings
-        if panel.isVisible && !state.expanded && state.banner==nil {
+        if panel.isVisible && !state.expanded && !state.hasNotice {
             resize(to:compactFrame,duration:0.18)
             pointerMoved(force:true)
         }
@@ -347,7 +357,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
     func collapse() {
         cancelHover()
         state.expanded=false
-        state.showDevice=false
+        state.resetPages()
         cancelPodsNotice()
         suppressed=insideIsland()
         wasInside=suppressed
@@ -371,7 +381,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelega
             if let error {DispatchQueue.main.async {NSApp.presentError(error)}}
         }
     }
-    @objc func openShelf() { state.tray=true; expand() }
+    @objc func openShelf() { state.resetPages(); state.tray=true; expand() }
     @objc func openWork() { work(nil) }
     func work(_ item:Material?) {
         guard let s=screen else {return}

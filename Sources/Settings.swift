@@ -194,7 +194,8 @@ private struct DisplayOptions:View {
                 }
             }
             Spacer(minLength:0)
-            Text("显示和音乐设置即时生效。").font(.caption).foregroundStyle(.secondary)
+            Toggle("插拔电源时显示电量与充电状态",isOn:Binding(get:{state.powerEnabled},set:{if $0 != state.powerEnabled {app.togglePower()}}))
+                .toggleStyle(.switch).controlSize(.small)
         }.padding(24)
     }
 }

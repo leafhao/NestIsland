@@ -37,6 +37,7 @@ struct Counters {
 final class Monitor: ObservableObject {
     @Published var history: [Double] = []
     @Published var used: Double?
+    @Published var pressure:MemoryPressure?
     @Published var percentage = !UserDefaults.standard.bool(forKey:"hideCPUPercent")
     @Published var runner = !UserDefaults.standard.bool(forKey: "still")
     @Published var style = RunnerStyle(rawValue:UserDefaults.standard.string(forKey:"runnerStyle") ?? "") ?? .cat
@@ -55,6 +56,8 @@ final class Monitor: ObservableObject {
             last = c
         }
         used = Counters.memory()
+        let level=MemoryPressure.read()
+        if pressure != level {pressure=level}
     }
     func start() {
         guard timer == nil else { return }

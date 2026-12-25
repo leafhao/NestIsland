@@ -119,12 +119,37 @@ extension App {
 
     func insideIsland() -> Bool {
         // Use stable targets, so a moving edge cannot trigger its own exit.
-        HoverArea.contains(NSEvent.mouseLocation,frame:state.expanded ? expandedFrame : (state.banner==nil ? compactFrame : noticeFrame),expanded:state.expanded)
+        HoverArea.contains(NSEvent.mouseLocation,frame:state.expanded ? expandedFrame : (!state.hasNotice ? compactFrame : noticeFrame),expanded:state.expanded)
+    }
+
+    // SwiftUI enter/exit events can be lost as the nonactivating panel
+    // resizes. Use the same mouse stream as island expansion and test
+    // against measured button bounds, excluding the switches below them.
+    private func chartAtPointer() -> ResourceKind? {
+        guard state.expanded,!state.tray,!state.targeting,!state.showDevice,!state.showAudio else {return nil}
+        let mouse=NSEvent.mouseLocation
+        let point=CGPoint(x:mouse.x-expandedFrame.minX,y:top-mouse.y)
+        return state.chartFrames.first{$0.value.contains(point)}?.key
+    }
+    private func updateRanking() {
+        let target=chartAtPointer()
+        guard target != state.rankTarget else {return}
+        state.stopRanking()
+        guard let target else {return}
+        state.rankTarget=target
+        let job=DispatchWorkItem { [weak self] in
+            guard let self,self.state.rankTarget==target else {return}
+            guard self.chartAtPointer()==target else {self.state.stopRanking();return}
+            self.state.ranking=target
+        }
+        state.dwell=job
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.42,execute:job)
     }
 
     func pointerMoved(force: Bool = false) {
         guard !testing, panel.isVisible else { return }
-        if state.banner != nil {return}
+        if state.hasNotice {return}
+        updateRanking()
         let inside=insideIsland()
         if !inside { suppressed=false }
         guard force || wasInside != inside else { return }

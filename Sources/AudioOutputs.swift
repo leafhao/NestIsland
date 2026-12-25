@@ -1,4 +1,6 @@
 import CoreAudio
+import AudioToolbox
+import SwiftUI
 import Combine
 import Foundation
 
@@ -52,6 +54,29 @@ extension PodsSource {
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
     }
+    private static func volumeProperty(_ target:AudioOutput) -> AudioObjectPropertyAddress? {
+        guard number(system,kAudioHardwarePropertyDefaultOutputDevice)==target.id,
+              string(target.id,kAudioDevicePropertyDeviceUID)==target.uid else {return nil}
+        for key in [kAudioHardwareServiceDeviceProperty_VirtualMainVolume,kAudioDevicePropertyVolumeScalar] {
+            var property=address(key)
+            property.mScope=kAudioDevicePropertyScopeOutput
+            var writable:DarwinBoolean=false
+            if AudioObjectHasProperty(target.id,&property),
+               AudioObjectIsPropertySettable(target.id,&property,&writable)==noErr,writable.boolValue {return property}
+        }
+        return nil
+    }
+    static func volume(_ target:AudioOutput) -> Double? {
+        guard var property=volumeProperty(target) else {return nil}
+        var value:Float32=0,size=UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(target.id,&property,0,nil,&size,&value)==noErr,value.isFinite else {return nil}
+        return min(1,max(0,Double(value)))
+    }
+    static func writeVolume(_ value:Double,to target:AudioOutput) -> Bool {
+        guard value.isFinite,var property=volumeProperty(target) else {return false}
+        var scalar=Float32(min(1,max(0,value)))
+        return AudioObjectSetPropertyData(target.id,&property,0,nil,UInt32(MemoryLayout<Float32>.size),&scalar)==noErr
+    }
     static func setOutput(_ target:AudioOutput) -> Bool {
         return select(target,read:outputs,write:{ id in
             var property=address(kAudioHardwarePropertyDefaultOutputDevice)
@@ -79,6 +104,8 @@ final class OutputPicker:ObservableObject {
     @Published private(set) var rows=[AudioOutput]()
     @Published private(set) var pending:AudioDeviceID?
     @Published private(set) var message=""
+    @Published private(set) var level:Double?
+    private var refreshing=false
     private let queue=DispatchQueue(label:"NestIsland.OutputPicker",qos:.userInitiated)
     private var generation=0
     private var preview:[AudioOutput]?
@@ -92,39 +119,82 @@ final class OutputPicker:ObservableObject {
     func close() {
         generation+=1
         visible=false
+        level=nil
+        refreshing=false
         pending=nil
         rows=[]
         preview=nil
     }
     func refresh() {
-        guard visible,pending==nil else {return}
-        if let preview {rows=preview;return}
-        generation+=1
+        guard visible,pending==nil,!refreshing else {return}
+        if let preview {rows=preview;level=0.48;return}
+        refreshing=true
         let ticket=generation
         queue.async { [weak self] in
             let list=PodsSource.outputs()
+            let volume=list.first(where:{$0.selected}).flatMap(PodsSource.volume)
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.generation==ticket else {return}
-                self.rows=list
-                self.message=list.isEmpty ? "未找到可用输出，请检查声音设置" : ""
+                self.refreshing=false
+                if self.rows != list {self.rows=list;self.message=""}
+                if self.level != volume {self.level=volume}
+                if list.isEmpty {self.message="未找到可用输出，请检查声音设置"}
             }
         }
     }
     func choose(_ item:AudioOutput) {
         guard visible,preview==nil,pending==nil,!item.selected,rows.contains(item) else {return}
+        perform(item,failure:"未能切换，请确认设备仍可用") {PodsSource.setOutput(item)}
+    }
+    func setVolume(_ value:Double,for item:AudioOutput) {
+        guard visible,preview==nil,pending==nil,item.selected,rows.contains(item),level != nil else {return}
+        perform(item,failure:"无法调整音量，请检查当前输出") {PodsSource.writeVolume(value,to:item)}
+    }
+    private func perform(_ item:AudioOutput,failure:String,operation:@escaping ()->Bool) {
         generation+=1
+        refreshing=false
         let ticket=generation
         pending=item.id
         message=""
         queue.async { [weak self] in
-            let success=PodsSource.setOutput(item)
-            let list=PodsSource.outputs()
+            let success=operation()
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.generation==ticket else {return}
-                self.rows=list
                 self.pending=nil
-                self.message=success ? "" : "未能切换，请确认设备仍可用"
+                self.refresh()
+                self.message=success ? "" : failure
             }
         }
+    }
+}
+
+struct VolumeLine:View {
+    @ObservedObject var outputs:OutputPicker
+    private typealias LevelState=SwiftUI.State<Double?>
+    @LevelState private var adjusting:Double?
+    var body:some View {
+        HStack(spacing:10) {
+            Image(systemName:"speaker.wave.2.fill").foregroundStyle(mint)
+            if let device=outputs.rows.first(where:{$0.selected}),let value=outputs.level {
+                Slider(value:Binding(get:{adjusting ?? value},set:{adjusting=$0}),in:0...1) {editing in
+                    if !editing,let newLevel=adjusting {
+                        outputs.setVolume(newLevel,for:device)
+                        adjusting=nil
+                    }
+                }.id(device.uid).tint(mint).accessibilityLabel("输出音量")
+                    .disabled(outputs.pending != nil)
+                Text("\(Int(((adjusting ?? value)*100).rounded()))%").monospacedDigit().frame(width:36,alignment:.trailing)
+            } else {
+                Text(outputs.rows.isEmpty ? "正在读取设备…" : "此设备不支持系统调节音量").foregroundStyle(.secondary)
+                Spacer()
+            }
+        }.font(.system(size:12)).frame(height:22)
+            .onChange(of:outputs.rows.first(where:{$0.selected})?.uid) {_,_ in adjusting=nil}
+            .task {
+                while !Task.isCancelled {
+                    do {try await Task.sleep(for:.milliseconds(1200))} catch {return}
+                    if adjusting==nil {outputs.refresh()}
+                }
+            }
     }
 }

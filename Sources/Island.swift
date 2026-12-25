@@ -22,11 +22,32 @@ struct Wings: Equatable {
 
 final class IslandState: ObservableObject {
     @Published var expanded = false
+    @Published var powerEnabled = !UserDefaults.standard.bool(forKey:"disablePowerNotice")
+    @Published var power:PowerReading?
+    var hasNotice:Bool {banner != nil || (power != nil && !expanded)}
+    var chartFrames=[ResourceKind:CGRect]()
+    var rankTarget:ResourceKind?
+    var dwell:DispatchWorkItem?
+    @Published var ranking:ResourceKind?
+    func stopRanking() {
+        dwell?.cancel();dwell=nil
+        rankTarget=nil
+        if ranking != nil {ranking=nil}
+    }
+    @Published var showAudio=false {
+        didSet { if oldValue && !showAudio && outputs.visible {outputs.close()} }
+    }
+    var openAudio:()->Void = {}
+    func resetPages() {
+        stopRanking()
+        showDevice=false
+        showAudio=false
+    }
     @Published var podsEnabled = !UserDefaults.standard.bool(forKey:"disableAirPods")
     @Published var pods:PodsReading?
     let outputs=OutputPicker()
     @Published var showDevice=false {
-        didSet { if !showDevice && outputs.visible {outputs.close()} }
+        didSet { if oldValue && !showDevice && outputs.visible {outputs.close()} }
     }
     @Published var banner:PodsNotice?
     @Published var inlinePods:PodsNotice?
@@ -45,9 +66,10 @@ final class IslandState: ObservableObject {
     // Keep the shelf and accessory pages full size. Idle overview only
     // reserves space for the resource cards and an optional audio route.
     func sectionHeight(for song:Song?) -> CGFloat {
-        if tray || targeting || showDevice {return 252}
-        if let song {return song.isMusic ? 252 : 208}
-        return pods?.device != nil || inlinePods != nil ? 168 : 126
+        if tray || targeting || showDevice || showAudio {return 252}
+        let extra:CGFloat=ranking==nil ? 0 : 52
+        if let song {return (song.isMusic ? 252 : 208)+extra}
+        return (pods?.device != nil || inlinePods != nil ? 168 : 126)+extra
     }
     var expand: () -> Void = {}
     var leave: () -> Void = {}
@@ -83,6 +105,9 @@ private struct MonitorCard<Chart:View,Footer:View>:View {
     let value:String
     let tint:Color
     let open:()->Void
+    let kind:ResourceKind
+    let pressure:MemoryPressure?
+    let state:IslandState
     @ViewBuilder let chart:()->Chart
     @ViewBuilder let footer:()->Footer
     // Select the property wrapper explicitly for Command Line Tools without SwiftUIMacros.
@@ -95,7 +120,11 @@ private struct MonitorCard<Chart:View,Footer:View>:View {
             Button(action:open) {
                 VStack(spacing:5) {
                     HStack(spacing:4) {
-                        Text(title)
+                        Text(pressure==nil ? title : "内存")
+                        if let pressure {
+                            Text(pressure.label).font(.system(size:10,weight:.semibold)).foregroundStyle(pressure.color)
+                                .help("内存压力"+pressure.label)
+                        }
                         Image(systemName:"arrow.up.right").font(.system(size:9,weight:.semibold))
                             .foregroundStyle(hovering ? tint : .white.opacity(0.52))
                         Spacer(minLength:2)
@@ -107,9 +136,13 @@ private struct MonitorCard<Chart:View,Footer:View>:View {
                 .contentShape(Rectangle())
             }
             .onHover {hovering=$0}
-            .help("打开活动监视器")
+            .onGeometryChange(for:CGRect.self) {proxy in
+                proxy.frame(in:.named("expandedIsland"))
+            } action: {frame in
+                state.chartFrames[kind]=frame
+            }
             .accessibilityLabel("\(title)，打开活动监视器")
-            .accessibilityValue(value)
+            .accessibilityValue(value+(pressure.map{"，内存压力"+$0.label} ?? ""))
             footer().padding(.horizontal,12).padding(.top,2).padding(.bottom,9)
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -133,7 +166,11 @@ struct Island:View {
             let spread = min(1,max(0,(geometry.size.width-state.idleWidth)/max(1,state.openWidth-state.idleWidth)))
             let reveal = min(1,max(0,(progress-0.28)/0.69))
             ZStack(alignment:.top) {
-                if let banner=state.banner {
+                if let reading=state.power,!state.expanded {
+                    PowerBanner(reading:reading,cutHeight:state.cutHeight)
+                        .frame(width:state.cutWidth+216).opacity(min(1,progress*7))
+                        .onTapGesture {state.expand()}
+                } else if let banner=state.banner {
                     PodsBanner(notice:banner,cutHeight:state.cutHeight,width:state.cutWidth+216,action:state.openDevice)
                         .frame(width:geometry.size.width,height:geometry.size.height,alignment:.top)
                         .opacity(min(1,progress*7))
@@ -144,7 +181,7 @@ struct Island:View {
                         .allowsHitTesting(!state.expanded)
                 }
                 // Lay out the dashboard before its first visible frame, not mid-spring.
-                if state.banner==nil && (state.expanded || reveal > 0) {
+                if !state.hasNotice && (state.expanded || reveal > 0) {
                     expandedContent
                         .scaleEffect(0.90+0.10*reveal,anchor:.top)
                         .offset(x:-shift*(1-spread),y:-8*(1-reveal))
@@ -154,9 +191,9 @@ struct Island:View {
                 }
             }
             .frame(width:geometry.size.width,height:geometry.size.height,alignment:.top)
-            .background(state.banner != nil || progress>0 || !state.wings.empty ? Color.black : Color.clear)
+            .background(state.hasNotice || progress>0 || !state.wings.empty ? Color.black : Color.clear)
             .overlay(alignment:.bottom) {
-                if reveal>0 && progress<1 {
+                if !state.hasNotice && reveal>0 && progress<1 {
                     LinearGradient(colors:[.clear,.black],startPoint:.top,endPoint:.bottom)
                         .frame(height:min(54,(1-progress)*sectionHeight))
                         .allowsHitTesting(false)
@@ -170,7 +207,7 @@ struct Island:View {
             return shelf.receive(providers)
         }
         .onChange(of:state.targeting) { _,on in
-            if on { state.tray = true; state.expand() } else { state.leave() }
+            if on { state.resetPages(); state.tray = true; state.expand() } else { state.leave() }
         }
         .buttonStyle(.plain).foregroundStyle(.white).preferredColorScheme(.dark)
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
@@ -185,12 +222,16 @@ struct Island:View {
                     VStack(spacing:8) { Image(systemName:"tray.and.arrow.down.fill").font(.title); Text("松开即可暂存") }
                         .foregroundStyle(mint).frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else if state.tray { tray }
+                else if state.showAudio {
+                    OutputList(device:state.pods?.device,outputs:state.outputs,back:{state.showAudio=false},backLabel:"返回概览",settings:state.pane)
+                }
                 else if state.showDevice,let reading=state.pods,let device=reading.device {
                     PodsDetails(device:device,reading:reading,outputs:state.outputs,preview:player.demo,back:{state.showDevice=false},settings:state.pane)
                 } else { dashboard }
             }.padding(.horizontal,30).padding(.top,4).padding(.bottom,18)
             .frame(width:state.openWidth,height:sectionHeight)
         }.frame(width:state.openWidth,height:state.cutHeight+sectionHeight)
+            .coordinateSpace(name:"expandedIsland")
     }
     var navigation:some View {
         HStack(spacing:0) {
@@ -199,8 +240,17 @@ struct Island:View {
                 tab(shelf.items.isEmpty ? "暂存" : "暂存 \(shelf.items.count)",true)
             }.frame(width:state.openWing-30,alignment:.leading).padding(.leading,30)
             Color.clear.frame(width:state.cutWidth)
-            HStack(spacing:11) {
-                Button { state.work(nil) } label: { Label("备齐材料",systemImage:"checklist") }.help("按要求备齐材料")
+            HStack(spacing:8) {
+                if let reading=state.power {
+                    Label("\(reading.percent)%",systemImage:reading.symbol).foregroundStyle(mint).help(reading.label)
+                } else {
+                    Button { state.work(nil) } label: { Image(systemName:"checklist").frame(width:24,height:24) }
+                        .help("按要求备齐材料").accessibilityLabel("备齐材料")
+                }
+                Button {state.openAudio()} label: {
+                    Image(systemName:"speaker.wave.2.fill").frame(width:24,height:24)
+                        .foregroundStyle(state.showAudio ? mint : .white.opacity(0.83))
+                }.help("声音输出与音量").accessibilityLabel("声音输出与音量")
                 Button { state.settings() } label: {
                     Image(systemName:"gearshape").font(.system(size:14)).frame(width:24,height:24)
                 }.help("设置").accessibilityLabel("设置")
@@ -241,7 +291,7 @@ struct Island:View {
             .padding(.horizontal,3).frame(height:12).background(mint,in:Capsule()).offset(x:6,y:2)
     }
     func tab(_ name:String,_ tray:Bool) -> some View {
-        Button { state.showDevice=false;state.tray=tray } label: {
+        Button { state.resetPages();state.tray=tray } label: {
             Text(name).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(state.tray==tray ? Color.white : Color.white.opacity(0.64))
                 .padding(.horizontal,7).frame(height:23)
@@ -269,7 +319,7 @@ struct Island:View {
                 idleAudio
             }
             HStack(spacing:10) {
-                MonitorCard(title:"CPU",value:meter.cpu,tint:mint,open:state.openActivityMonitor) {
+                MonitorCard(title:"CPU",value:meter.cpu,tint:mint,open:state.openActivityMonitor,kind:.cpu,pressure:nil,state:state) {
                     GeometryReader { g in
                         HStack(alignment:.bottom,spacing:2) {
                             ForEach(0..<30,id:\.self) { i in
@@ -284,7 +334,7 @@ struct Island:View {
                     }.foregroundStyle(.white.opacity(0.78)).accessibilityValue(meter.percentage ? "开" : "关")
                 }
                 let memory=meter.used.map { String(format:"%.1f / %.0f GiB",$0,meter.total) } ?? "—"
-                MonitorCard(title:"内存估算",value:memory,tint:lilac,open:state.openActivityMonitor) {
+                MonitorCard(title:"内存估算",value:memory,tint:lilac,open:state.openActivityMonitor,kind:.memory,pressure:meter.pressure,state:state) {
                     GeometryReader { g in
                         Capsule().fill(.white.opacity(0.12)).overlay(alignment:.leading) {
                             Capsule().fill(lilac).frame(width:g.size.width*min(1,(meter.used ?? 0)/meter.total))
@@ -302,6 +352,7 @@ struct Island:View {
                     .accessibilityValue(meter.runner && !state.reduce ? "开" : "关")
                 }
             }.font(.system(size:12,weight:.medium))
+            if let kind=state.ranking {RankingStrip(kind:kind,preview:player.demo)}
         }
     }
     func control(_ icon:String,_ code:Int,_ label:String) -> some View {

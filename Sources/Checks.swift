@@ -273,6 +273,39 @@ extension App {
             precondition(!w.isVisible && !route.loadedAPI && draft.key.isEmpty)
             state.settings()
             precondition(w.isVisible && route.page == .island && !route.loadedAPI)
+            w.performClose(nil)
+            state.tray=false
+            state.pods=nil
+            player.song=nil
+            state.powerEnabled=true
+            try? await Task.sleep(for:.milliseconds(420))
+            showPower(PowerReading(plugged:true,charging:true,percent:67))
+            try? await Task.sleep(for:.milliseconds(450))
+            precondition(panel.frame==noticeFrame && state.power?.charging==true)
+            snap(panel,"power")
+            togglePower()
+            precondition(!state.hasNotice && !state.powerEnabled)
+            togglePower()
+            expand()
+            try? await Task.sleep(for:.milliseconds(520))
+            precondition(panel.frame==expandedFrame)
+            state.ranking = .cpu
+            try? await Task.sleep(for:.milliseconds(390))
+            precondition(panel.frame.height==state.cutHeight+178)
+            snap(panel,"ranking")
+            state.ranking = .memory
+            try? await Task.sleep(for:.milliseconds(150))
+            snap(panel,"memory-top")
+            state.openAudio()
+            state.outputs.open(preview:[AudioOutput(id:1,uid:"A",name:"MacBook Pro 扬声器",selected:true),
+                                       AudioOutput(id:2,uid:"B",name:"外接显示器",selected:false)])
+            try? await Task.sleep(for:.milliseconds(400))
+            precondition(state.showAudio && state.ranking==nil && state.outputs.level==0.48 && panel.frame==expandedFrame)
+            snap(panel,"sound")
+            collapse()
+            precondition(!state.outputs.visible && state.outputs.rows.isEmpty && state.outputs.level==nil)
+            print("Power banner, process rankings and standalone audio panel passed")
+            state.settings()
             privacy()
             precondition(!w.isVisible && !panel.isVisible && editor?.isVisible == false)
             print("privacy",hidden,"panel",panel.isVisible,"work",editor?.isVisible ?? false)
@@ -801,7 +834,48 @@ private func checkPlaybackVisibility() {
     print("Playback visibility, pause expiry, resumption and source filtering passed")
 }
 
+private func checkQuickControls() {
+    let power=PowerMonitor()
+    var notices=[PowerReading]()
+    power.changed={notices.append($0)}
+    let battery=PowerReading(plugged:false,charging:false,percent:70)
+    let ac=PowerReading(plugged:true,charging:false,percent:80)
+    power.accept(battery)
+    power.accept(battery)
+    power.accept(ac)
+    power.accept(PowerReading(plugged:true,charging:true,percent:81))
+    power.accept(battery)
+    power.stop()
+    power.accept(ac)
+    precondition(notices==[ac,battery] && ac.label.contains("未充电"))
+    precondition(MemoryPressure(rawValue:0)==nil && MemoryPressure(rawValue:4) == .critical)
+    func sample(_ time:Double,_ mb:UInt64,_ parent:pid_t=1,_ start:UInt64=1)->ResourceSample {
+        ResourceSample(start:start,cpu:time*1e9,footprint:mb*1048576,parent:parent)
+    }
+    let now:[pid_t:ResourceSample]=[10:sample(1,90),11:sample(1,70,10),12:sample(1,120),13:sample(2,20,1,2),14:sample(0.1,4)]
+    let before=now.mapValues{_ in sample(0,1)}
+    func top(_ kind:ResourceKind)->[ResourceRow] {
+        ResourceRow.top(kind,apps:[10:"App",12:"Second",13:"Third",14:"Fourth"],now:now,before:before,seconds:1,cores:8)
+    }
+    precondition(top(.cpu).map{$0.id}==[10,12,14] && top(.cpu)[0].value==25)
+    precondition(top(.memory).map{$0.id}==[10,12,13] && top(.memory)[0].value==160)
+    precondition(ProgressLine.position(x:-1,width:80,duration:120)==0)
+    precondition(ProgressLine.position(x:40,width:80,duration:120)==60)
+    precondition(ProgressLine.position(x:100,width:80,duration:120)==120)
+    let song=Song(source:Player.netEaseID,title:"Sample",artist:"A",playing:true,cover:nil,duration:120,pid:44)
+    var switched=song
+    switched.pid=77
+    let other=Song(source:"com.apple.Safari",title:"Sample",artist:"A",playing:true,cover:nil,duration:120)
+    let next=Song(source:song.source,title:"Next",artist:"A",playing:true,cover:nil,duration:120,pid:44)
+    precondition(Player.seekArguments(song:song,seconds:60.25)==["seek","60250000"])
+    precondition(Player.seekArguments(song:song,seconds:.nan)==nil && Player.seekArguments(song:other,seconds:3)==nil)
+    precondition(Player.matches(song,active:song,seeking:true))
+    for stale in [switched,other,next] {precondition(!Player.matches(song,active:stale,seeking:true))}
+    print("Power transitions, pressure, CPU deltas, helper grouping, PID reuse and guarded seeks passed")
+}
+
 func checks() throws {
+    checkQuickControls()
     checkPlaybackVisibility()
     checkPods()
     checkLoginItem()

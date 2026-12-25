@@ -310,7 +310,7 @@ final class LyricFeed:ObservableObject {
     private static func request(_ url:URL) async throws -> Any {
         try Task.checkCancellation()
         var r=URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
-        r.setValue("NestIsland/0.2.16 (macOS)",forHTTPHeaderField:"User-Agent")
+        r.setValue("NestIsland/0.2.17 (macOS)",forHTTPHeaderField:"User-Agent")
         let (data,response)=try await session.data(for:r)
         guard (response as? HTTPURLResponse)?.statusCode==200,data.count<4_000_000 else {throw URLError(.badServerResponse)}
         return try JSONSerialization.jsonObject(with:data)

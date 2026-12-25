@@ -83,20 +83,42 @@ struct LyricStrip:View {
 
 struct ProgressLine:View {
     let song:Song
+    let seek:((Double)->Void)?
+    private typealias PositionState=SwiftUI.State<Double?>
+    @PositionState private var preview:Double?
+    static func position(x:CGFloat,width:CGFloat,duration:Double) -> Double {
+        width>0 ? min(1,max(0,x/width))*duration : 0
+    }
     func time(_ seconds:Double) -> String {
         let s=max(0,Int(min(604800,seconds)))
         return String(format:"%d:%02d",s/60,s%60)
     }
     var body:some View {
         TimelineView(.animation(minimumInterval:0.5,paused:!song.playing)) { tick in
-            let t=song.position(at:tick.date)
+            let t=preview ?? song.position(at:tick.date)
             HStack(spacing:7) {
                 Text(time(t))
                 GeometryReader { g in
-                    Capsule().fill(.white.opacity(0.16)).overlay(alignment:.leading) {
-                        Capsule().fill(mint).frame(width:g.size.width*min(1,t/max(1,song.duration)))
-                    }
-                }.frame(height:3)
+                    let width=g.size.width
+                    let fill=width*min(1,t/max(1,song.duration))
+                    ZStack(alignment:.leading) {
+                        Capsule().fill(.white.opacity(0.16)).frame(height:preview==nil ? 3 : 5)
+                        Capsule().fill(mint).frame(width:fill,height:preview==nil ? 3 : 5)
+                        if preview != nil {Circle().fill(.white).frame(width:9,height:9).offset(x:fill-4.5)}
+                    }.frame(height:14).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:0).onChanged { event in
+                            preview=Self.position(x:event.location.x,width:width,duration:song.duration)
+                        }.onEnded { event in
+                            preview=nil
+                            seek?(Self.position(x:event.location.x,width:width,duration:song.duration))
+                        },including:seek==nil ? .none : .all)
+                        .allowsHitTesting(seek != nil)
+                        .help("点击或拖动调整播放进度")
+                        .accessibilityElement().accessibilityLabel("播放进度").accessibilityValue(time(t))
+                        .accessibilityAdjustableAction {direction in
+                            seek?(t+(direction == .increment ? 5 : -5))
+                        }.accessibilityHidden(seek==nil)
+                }.frame(height:14)
                 Text(song.duration>0 ? time(song.duration) : "–:––")
             }
         }.font(.system(size:10,weight:.medium,design:.rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.7))
@@ -174,7 +196,11 @@ extension Island {
                             PodsBadge(device:device,active:reading.active,action:state.openDevice)
                         }
                     }
-                    if song.duration>0 || song.isMusic { ProgressLine(song:song) }
+                    if song.duration>0 || song.isMusic {
+                        ProgressLine(song:song,seek:song.isMusic && song.duration>0 && !player.prefersMusic
+                                     ? {player.seek($0,from:song)} : nil)
+                            .id(song.track)
+                    }
                 }
                 Spacer(minLength:0)
                 if player.prefersMusic {
