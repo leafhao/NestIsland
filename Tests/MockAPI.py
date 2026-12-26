@@ -62,7 +62,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError): pass
 with http.server.ThreadingHTTPServer(('127.0.0.1',0),Mock) as server:
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    subprocess.run(['build/NestIsland.app/Contents/MacOS/NestIsland','--api-test',str(server.server_port)],check=True,timeout=15)
+    binary = os.environ.get('NESTISLAND_TEST_BINARY', 'build/NestIsland.app/Contents/MacOS/NestIsland')
+    subprocess.run([binary,'--api-test',str(server.server_port)],check=True,timeout=15)
     server.shutdown()
     assert calls == ['sample','redirect','slow','probe','Bearer catalog','Bearer reject','Bearer moved','Bearer empty','Bearer wait','public',
                      'probe','probe','Bearer catalog'],calls

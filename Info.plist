@@ -10,6 +10,7 @@
 <key>CFBundleVersion</key><string>21</string>
 <key>CFBundleShortVersionString</key><string>0.2.17</string>
 <key>NSAudioCaptureUsageDescription</key><string>启用实时频谱后，NestIsland 仅在本机分析当前音乐播放器的频谱，不保存或上传音频。</string>
+<key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>NSHighResolutionCapable</key><true/>

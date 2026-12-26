@@ -1,12 +1,24 @@
 # NestIsland 0.2.17
 
-MacBook 内屏上的原生刘海工具。当前是本地试用构建，使用 SwiftUI、AppKit 和 Core Animation。在这台 Apple Silicon Mac 的 macOS 27.3 上编译，通过本机临时签名，无需额外安装运行库。首次安装默认不添加登录项。
+MacBook 内屏上的原生刘海工具。支持音乐与歌词、系统负载、音频输出切换和文件暂存。首次安装默认不添加登录项。
+
+**[下载最新版 DMG](https://github.com/leafhao/NestIsland/releases/latest/download/NestIsland-Universal.dmg)** · [SHA-256 校验文件](https://github.com/leafhao/NestIsland/releases/latest/download/NestIsland-Universal.dmg.sha256) · [全部版本](https://github.com/leafhao/NestIsland/releases)
+
+同一份安装包适用于 Apple 芯片和 Intel MacBook，最低系统为 macOS 14.2。灵动岛仅显示在内置屏幕上，镜像投屏时隐藏。
 
 [详细产品设计](Docs/Product.md) · [音乐模式与开源对照](Docs/Design-0.2.md) · [AI 场景与后续规划](Research/AI-规划.md) · [本次验证](Docs/Verification.md)
 
-## 开始试用
+## 安装
 
-打开 `build/NestIsland.app`。应用常驻菜单栏，无 Dock 图标。鼠标停在内屏刘海时，边缘先轻微舒展，再沿屏幕顶边展开。快速划过不会打开，移出后短暂停留再收起。在「设置 → 显示与负载 → 悬停展开」选择轻快、自然（默认）或舒缓。系统开启「减少动态效果」时保留悬停延迟，跳过动画。展开时始终可看 CPU 占比和最近 30 个采样点。「收起时显示占比」只控制刘海左边的数字，播放时可与封面同时显示。右侧负载样式可选经典猫、兔子、柴犬、柯基、狐狸或负载条。开关彼此独立。无内容时恢复原生刘海外观，悬停入口保留。
+1. 下载并打开 `NestIsland-Universal.dmg`。更新时先保存暂存区中需要的内容，再退出旧版。
+2. 将左侧的 NestIsland 拖到右侧的「应用程序」文件夹。如果已安装旧版，选择替换。
+3. 从「应用程序」打开 NestIsland，推出磁盘映像。应用常驻菜单栏，无 Dock 图标。
+
+此构建使用临时签名，未经 Apple 公证。首次启动若遇到系统提示，请先确认来源和校验值，参阅 [Apple 的打开说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。如需校验，将 DMG 和对应的 `.sha256` 文件放在同一目录，在该目录执行 `shasum -a 256 -c NestIsland-Universal.dmg.sha256`。
+
+## 开始使用
+
+鼠标停在内屏刘海时，边缘先轻微舒展，再沿屏幕顶边展开。快速划过不会打开，移出后短暂停留再收起。在「设置 → 显示与负载 → 悬停展开」选择轻快、自然（默认）或舒缓。系统开启「减少动态效果」时保留悬停延迟，跳过动画。展开时始终可看 CPU 占比和最近 30 个采样点。「收起时显示占比」只控制刘海左边的数字，播放时可与封面同时显示。右侧负载样式可选经典猫、兔子、柴犬、柯基、狐狸或负载条。开关彼此独立。无内容时恢复原生刘海外观，悬停入口保留。
 
 ### 快速查看进程
 
@@ -111,5 +123,11 @@ open build/NestIsland.app
 ```
 
 不需要自测时运行 `./build.sh`。开发诊断可在应用退出后运行 `build/NestIsland.app/Contents/MacOS/NestIsland --smoke`，短暂显示测试窗口、保存自身视图到 build，再退出。仅在内屏可用、非镜像且未开演示模式时使用。
+
+### 通用安装包与自动发布
+
+在装有 Swift 6.2 或更新工具链及 Python 3.12 的 Mac 上运行 `./build.sh dmg`，输出位于 `build/release/`。打包依赖由脚本按哈希在隔离环境中安装，使用安装包无需这些构建工具。
+
+每次推送到 `main`，[发布工作流](.github/workflows/release.yml) 都会构建双架构应用和媒体组件，运行自测、挂载校验 DMG，再发布安装包和 SHA-256 文件。首次发布使用 `v版本号` 标签。同一版本号的新提交会附加短提交号，保留之前的下载。可以在 Actions 中手动重跑当前主分支的发布流程。
 
 基于 [ungive/mediaremote-adapter](https://github.com/ungive/mediaremote-adapter/tree/9e9dcbe4f05e322a35e818c256b3e960c3a74f28) 的媒体模块由源码编译，保留 [BSD-3-Clause 许可](Vendor/MediaRemoteAdapter/LICENSE)。研究用克隆和原型不参与构建。
