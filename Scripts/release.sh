@@ -25,7 +25,7 @@ fi
 cat > notes.md <<EOF
 ### 安装
 
-1. 下载 **[$image](https://github.com/$repo/releases/download/$tag/$image)**，支持 Apple 芯片和 Intel，最低系统为 macOS $minimum。
+1. 下载 **[$image](https://github.com/$repo/releases/download/$tag/$image)**，支持 Apple 芯片和 Intel，最低系统为 macOS ${minimum}。
 2. 退出旧版，打开 DMG，将 NestIsland 拖入「应用程序」，从那里启动。主界面仅在 MacBook 内屏显示，镜像投屏时隐藏。
 3. 此构建使用临时签名，未经 Apple 公证。首次使用若遇系统提示，请先确认下载来源及校验值，再参阅 [Apple 打开说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。
 
